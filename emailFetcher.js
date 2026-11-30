@@ -1268,6 +1268,52 @@ async function pollInbox() {
       if (Array.isArray(allInboxMsgs) && allInboxMsgs.length > 0) {
         allInboxMsgs.sort((a, b) => (b.attributes?.uid || 0) - (a.attributes?.uid || 0));
         const latestTen = allInboxMsgs.slice(0, 10);
+
+        // Load existing recent cache so we don't re-download bodies we already have
+        let existingBodiesByUid = new Map();
+        if (fs.existsSync(RECENT_EMAILS_FILE)) {
+          try {
+            const cachedList = JSON.parse(fs.readFileSync(RECENT_EMAILS_FILE, 'utf8') || '[]');
+            if (Array.isArray(cachedList)) {
+              for (const cItem of cachedList) {
+                if (cItem.uid && typeof cItem.body === 'string' && cItem.body.length > 0) {
+                  existingBodiesByUid.set(cItem.uid, cItem.body);
+                }
+              }
+            }
+          } catch (_) {}
+        }
+
+        // Fetch full body ONLY for the top 10 UIDs that don't have a cached body yet
+        const missingUids = latestTen
+          .map(m => m.attributes?.uid)
+          .filter(uid => uid && !existingBodiesByUid.has(uid));
+
+        const fetchedBodiesByUid = new Map();
+        if (missingUids.length > 0) {
+          try {
+            const fullMsgs = await withTimeout(
+              connection.search([['UID', missingUids.join(',')]], { bodies: [''], markSeen: false }),
+              25000,
+              'Recent 10 email bodies fetch timed out (25s)'
+            );
+            for (const fm of (fullMsgs || [])) {
+              const fUid = fm.attributes?.uid;
+              const rawPart = fm.parts?.find(p => p.which === '');
+              if (fUid && rawPart?.body) {
+                const parsedFull = await simpleParser(rawPart.body);
+                const htmlText = parsedFull.html
+                  ? String(parsedFull.html).replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, '\n').replace(/&nbsp;/gi, ' ').replace(/\n{3,}/g, '\n\n').trim()
+                  : '';
+                const cleanBody = (parsedFull.text || htmlText || '').trim();
+                fetchedBodiesByUid.set(fUid, cleanBody);
+              }
+            }
+          } catch (bodyErr) {
+            console.warn(`[${getTs()}] Recent email bodies fetch notice:`, bodyErr.message);
+          }
+        }
+
         const recentEntries = [];
         for (const item of latestTen) {
           const uid = item.attributes?.uid || null;
@@ -1290,13 +1336,15 @@ async function pollInbox() {
             }
           }
           const lowerFrom = String(fromVal).toLowerCase();
-          const isIndiaMart = ALLOWED_SENDERS.some(s => lowerFrom.includes(s.toLowerCase()));
+          const isIndiaMart = lowerFrom.includes('@indiamart.com') || ALLOWED_SENDERS.some(s => lowerFrom.includes(s.toLowerCase()));
+          const fullBody = (uid && (fetchedBodiesByUid.get(uid) ?? existingBodiesByUid.get(uid))) || '';
           recentEntries.push({
             uid,
             from: String(fromVal).trim(),
             subject: String(subjectVal).trim(),
             date: new Date(dateVal).toISOString(),
-            isIndiaMart
+            isIndiaMart,
+            body: fullBody
           });
         }
         updateRecentEmailsCache(recentEntries);

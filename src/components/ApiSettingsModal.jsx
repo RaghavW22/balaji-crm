@@ -19,7 +19,9 @@ import {
   ToggleRight,
   Image,
   Inbox,
-  RefreshCw
+  RefreshCw,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { saveApiSettingsToFirestore, fetchApiSettingsFromFirestore, clearAllLeadsFromFirestore } from '../firebaseConfig';
 import { getCloudinaryConfig, saveCloudinaryConfigLocally } from '../utils/cloudinaryUpload';
@@ -66,6 +68,7 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
   const [recentEmails, setRecentEmails] = useState([]);
   const [isLoadingRecentEmails, setIsLoadingRecentEmails] = useState(false);
   const [recentEmailsError, setRecentEmailsError] = useState('');
+  const [expandedEmailKey, setExpandedEmailKey] = useState(null);
 
   const loadRecentEmails = async (triggerInboxScan = false, overrideUrl = null) => {
     setIsLoadingRecentEmails(true);
@@ -712,49 +715,88 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
                   No recent emails cached yet. Click <strong>Refresh Inbox</strong> to scan your mailbox.
                 </div>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', maxHeight: '260px', overflowY: 'auto', paddingRight: '0.25rem' }}>
-                  {recentEmails.map((em, idx) => (
-                    <div
-                      key={em.uid || `${em.from}-${em.date}-${idx}`}
-                      style={{
-                        padding: '0.6rem 0.8rem',
-                        borderRadius: '8px',
-                        background: em.isIndiaMart ? 'rgba(16, 185, 129, 0.06)' : 'rgba(255, 255, 255, 0.025)',
-                        border: `1px solid ${em.isIndiaMart ? 'rgba(16, 185, 129, 0.28)' : 'var(--glass-border)'}`,
-                        fontSize: '0.78rem',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '0.2rem'
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
-                        <span style={{ fontWeight: '700', color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          #{idx + 1} · {em.subject || '(No Subject)'}
-                        </span>
-                        <span
-                          style={{
-                            fontSize: '0.66rem',
-                            fontWeight: '700',
-                            padding: '0.12rem 0.45rem',
-                            borderRadius: '999px',
-                            whiteSpace: 'nowrap',
-                            background: em.isIndiaMart ? 'rgba(16, 185, 129, 0.16)' : 'rgba(148, 163, 184, 0.15)',
-                            color: em.isIndiaMart ? 'var(--accent-emerald)' : 'var(--text-muted)'
-                          }}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', maxHeight: '360px', overflowY: 'auto', paddingRight: '0.25rem' }}>
+                  {recentEmails.map((em, idx) => {
+                    const rowKey = em.uid || `${em.from}-${em.date}-${idx}`;
+                    const isExpanded = expandedEmailKey === rowKey;
+                    return (
+                      <div
+                        key={rowKey}
+                        style={{
+                          padding: '0.6rem 0.8rem',
+                          borderRadius: '8px',
+                          background: em.isIndiaMart ? 'rgba(16, 185, 129, 0.06)' : 'rgba(255, 255, 255, 0.025)',
+                          border: `1px solid ${isExpanded ? 'var(--accent-cyan)' : (em.isIndiaMart ? 'rgba(16, 185, 129, 0.28)' : 'var(--glass-border)')}`,
+                          fontSize: '0.78rem',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.25rem',
+                          transition: 'border-color 0.15s'
+                        }}
+                      >
+                        <div
+                          onClick={() => setExpandedEmailKey(isExpanded ? null : rowKey)}
+                          style={{ cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '0.2rem' }}
+                          title={isExpanded ? 'Click to collapse email' : 'Click to read complete email'}
                         >
-                          {em.isIndiaMart ? 'IndiaMART / Target' : 'General'}
-                        </span>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                            <span style={{ fontWeight: '700', color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: isExpanded ? 'normal' : 'nowrap' }}>
+                              #{idx + 1} · {em.subject || '(No Subject)'}
+                            </span>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexShrink: 0 }}>
+                              <span
+                                style={{
+                                  fontSize: '0.66rem',
+                                  fontWeight: '700',
+                                  padding: '0.12rem 0.45rem',
+                                  borderRadius: '999px',
+                                  whiteSpace: 'nowrap',
+                                  background: em.isIndiaMart ? 'rgba(16, 185, 129, 0.16)' : 'rgba(148, 163, 184, 0.15)',
+                                  color: em.isIndiaMart ? 'var(--accent-emerald)' : 'var(--text-muted)'
+                                }}
+                              >
+                                {em.isIndiaMart ? 'IndiaMART / Target' : 'General'}
+                              </span>
+                              <span style={{ color: 'var(--accent-cyan)', display: 'inline-flex', alignItems: 'center' }}>
+                                {isExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                              </span>
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: isExpanded ? 'normal' : 'nowrap' }}>
+                              From: <strong>{em.from}</strong>
+                            </span>
+                            <span style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap', fontSize: '0.69rem' }}>
+                              {em.date ? new Date(em.date).toLocaleString() : ''}
+                            </span>
+                          </div>
+                        </div>
+
+                        {isExpanded && (
+                          <div
+                            style={{
+                              marginTop: '0.45rem',
+                              padding: '0.75rem',
+                              borderRadius: '6px',
+                              background: 'rgba(15, 23, 42, 0.45)',
+                              border: '1px solid var(--glass-border)',
+                              color: 'var(--text-primary)',
+                              fontSize: '0.76rem',
+                              lineHeight: '1.55',
+                              whiteSpace: 'pre-wrap',
+                              wordBreak: 'break-word',
+                              maxHeight: '240px',
+                              overflowY: 'auto'
+                            }}
+                          >
+                            {em.body && em.body.trim()
+                              ? em.body
+                              : 'Email body not cached yet. Click "Refresh Inbox" above to load the full message.'}
+                          </div>
+                        )}
                       </div>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          From: <strong>{em.from}</strong>
-                        </span>
-                        <span style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap', fontSize: '0.69rem' }}>
-                          {em.date ? new Date(em.date).toLocaleString() : ''}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
