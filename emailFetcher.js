@@ -397,6 +397,10 @@ ${compactBody}`;
   return { success: false, fallbackNeeded: true, error: 'All Gemini models failed; falling back to local parser.' };
 }
 
+// Synchronous in-memory lock to guarantee each email UID/signature is processed strictly once
+const inFlightUids = new Set();
+const inFlightSignatures = new Set();
+
 // ----------------------------------------------------------------------
 // 📖 Print Full Email Content & Parse in Terminal
 // ----------------------------------------------------------------------
@@ -404,6 +408,14 @@ async function displayAndProcessEmail(rawBody, senderRaw, subjectRaw, dateRaw, u
   const senderClean = (senderRaw || '').trim();
   const subjectClean = (subjectRaw || '(No Subject)').trim();
   const dateClean = dateRaw ? new Date(dateRaw).toLocaleString() : new Date().toLocaleString();
+  const sigKey = `${senderClean.toLowerCase()}|${subjectClean.toLowerCase()}`;
+
+  if ((uid && inFlightUids.has(uid)) || inFlightSignatures.has(sigKey)) {
+    console.log(`[${getTs()}] ⏭️  SKIPPED: Email (UID: ${uid || 'N/A'}) is already being processed or already completed.`);
+    return false;
+  }
+  if (uid) inFlightUids.add(uid);
+  inFlightSignatures.add(sigKey);
 
   console.log(`\n${c.magenta}================================================================================${c.reset}`);
   console.log(`[${getTs()}] 📬 ${c.bold}${c.inverse} EMAIL RECEIVED & DISPLAYED IN TERMINAL ${c.reset} ${uid ? `(UID: ${uid})` : ''}`);
@@ -1292,26 +1304,31 @@ async function sendAutoReplyEmail(toEmail, lead, originalSubject) {
 // ----------------------------------------------------------------------
 // 🔄 Live IMAP Inbox Polling Loop
 // ----------------------------------------------------------------------
-let isPolling = false;
+let activePollPromise = null;
 let pollStartTime = 0;
 
 async function pollInbox() {
-  if (isPolling) {
-    // Self-healing watchdog: If a poll cycle has been running for > 45 seconds, force-release lock
-    if (Date.now() - pollStartTime > 45000) {
-      console.log(`[${getTs()}] ⚠️ Previous poll cycle stuck (>45s). Force-releasing lock.`);
-      isPolling = false;
+  if (activePollPromise) {
+    // Self-healing watchdog only if genuinely stuck > 120s
+    if (Date.now() - pollStartTime > 120000) {
+      console.log(`[${getTs()}] ⚠️ Previous poll cycle stuck (>120s). Resetting lock.`);
+      activePollPromise = null;
     } else {
-      return;
+      return activePollPromise;
     }
   }
-  isPolling = true;
-  pollStartTime = Date.now();
 
+  pollStartTime = Date.now();
+  activePollPromise = _runPollInbox().finally(() => {
+    activePollPromise = null;
+  });
+  return activePollPromise;
+}
+
+async function _runPollInbox() {
   if (!SELLER_EMAIL || !SELLER_APP_PASSWORD) {
     console.log(`[${getTs()}] ⏳ [LISTENING] Active in terminal. Looking for emails from: ${c.green}${TARGET_SENDER}${c.reset}`);
     console.log(`           ↳ Set SELLER_EMAIL & SELLER_APP_PASSWORD in .env for live IMAP connection.`);
-    isPolling = false;
     return;
   }
 
@@ -1565,7 +1582,6 @@ async function pollInbox() {
         }
       } catch (_) {}
     }
-    isPolling = false;
   }
 }
 

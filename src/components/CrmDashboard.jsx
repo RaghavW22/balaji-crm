@@ -455,13 +455,37 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
             const activeLeads = apiData.leads.filter(l => 
               !deletedIds.has(String(l.id)) && !deletedIds.has(String(l.query_id))
             );
-            // Save fetched inquiry leads into Firestore so they are recorded in database
+            // Only persist leads that aren't already in state (saveLeadToFirestore also upserts by UID)
             if (user && user.uid) {
               activeLeads.forEach(lead => {
-                saveLeadToFirestore(user.uid, lead).catch(() => {});
+                const alreadyInState = inquiries.some(existing =>
+                  (lead.emailUid && existing.emailUid === lead.emailUid) ||
+                  (lead.query_id && existing.query_id === lead.query_id)
+                );
+                if (!alreadyInState) {
+                  saveLeadToFirestore(user.uid, lead).catch(() => {});
+                }
               });
             }
-            setInquiries(activeLeads);
+            setInquiries(prev => {
+              const map = new Map();
+              const seenUids = new Set();
+              const seenSigs = new Set();
+              const addUnique = (l) => {
+                const k = l.query_id || l.id;
+                if (deletedIds.has(String(k)) || deletedIds.has(String(l.id))) return;
+                if (l.emailUid && seenUids.has(String(l.emailUid))) return;
+                const sig = l.subject ? `${l.subject}|${l.buyer?.email || ''}|${l.product?.name || ''}`.toLowerCase() : null;
+                if (sig && seenSigs.has(sig)) return;
+                if (map.has(k)) return;
+                map.set(k, l);
+                if (l.emailUid) seenUids.add(String(l.emailUid));
+                if (sig) seenSigs.add(sig);
+              };
+              activeLeads.forEach(addUnique);
+              prev.forEach(addUnique);
+              return Array.from(map.values());
+            });
             setFetchNotice({
               type: 'success',
               text: `✅ Inbox synchronized! Loaded inquiry emails.`
