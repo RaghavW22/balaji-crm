@@ -73,6 +73,8 @@ const SMTP_HOST = (process.env.SMTP_HOST || 'smtp.gmail.com').trim();
 const SMTP_PORT = parseInt(process.env.SMTP_PORT || '465', 10);
 const SMTP_FROM_NAME = (process.env.SMTP_FROM_NAME || 'Balaji Enterprises').trim();
 const GOOGLE_SCRIPT_WEBHOOK_URL = (process.env.GOOGLE_SCRIPT_WEBHOOK_URL || 'https://script.google.com/macros/s/AKfycbzy0XG4GVI6jgPv_IO7DAUI5oTEEQ9RhL38vT8JmNLSa6Gxtk6NESSkYOJDpqQmxzhE/exec').trim();
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
+const GEMINI_PRIMARY_MODEL = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
 
 // Note: Firebase is NOT initialized in the backend fetcher.
 // The Node.js process cannot authenticate as a Firestore user, which would cause
@@ -254,6 +256,148 @@ function updateRecentEmailsCache(newEntries = []) {
 }
 
 // ----------------------------------------------------------------------
+// 🤖 Primary AI Email Extractor (Gemini 3.5 Flash-Lite -> JSON)
+// ----------------------------------------------------------------------
+async function extractEnquiryWithGemini(rawBody, senderClean, subjectClean, uid = null) {
+  if (!GEMINI_API_KEY) {
+    return { success: false, fallbackNeeded: true, error: 'GEMINI_API_KEY not configured' };
+  }
+
+  // Compress body to save tokens: remove long URLs, extra whitespace, cap at 2800 chars
+  const compactBody = (rawBody || '')
+    .replace(/https?:\/\/\S{60,}/g, '[link]')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, 2800);
+
+  const prompt = `Extract the B2B buyer product enquiry from this email into strict JSON.
+Return ONLY a JSON object with these exact keys:
+{
+  "isValidProductEnquiry": boolean,
+  "buyerName": string,
+  "buyerCompany": string,
+  "buyerEmail": string,
+  "buyerPhone": string,
+  "city": string,
+  "state": string,
+  "country": string,
+  "memberSince": string,
+  "productsOfInterest": string,
+  "productName": string,
+  "quantity": string,
+  "grade": string,
+  "orderValue": string,
+  "requirementType": string,
+  "enquiredProductsList": string[]
+}
+Rules:
+- Set isValidProductEnquiry=false ONLY if this is spam/newsletter/OTP with NO product enquiry.
+- Extract buyerName and buyerPhone accurately (often right after "Regards," or in Buyer Details).
+- Extract the exact productName (strip any price/unit like "- Rs 815 / Litre" from productName).
+- Leave unknown string fields as "".
+
+From: ${senderClean}
+Subject: ${subjectClean}
+Body:
+${compactBody}`;
+
+  const modelsToTry = [GEMINI_PRIMARY_MODEL, 'gemini-3.5-flash'].filter((v, i, a) => v && a.indexOf(v) === i);
+
+  for (const model of modelsToTry) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              temperature: 0
+            }
+          })
+        }
+      );
+      clearTimeout(timeoutId);
+
+      const apiData = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMsg = apiData?.error?.message || `HTTP ${res.status}`;
+        console.log(`${c.yellow}⚠️  Gemini (${model}) notice: ${errMsg}${c.reset}`);
+        continue;
+      }
+
+      const rawText = apiData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      if (!rawText) continue;
+
+      const parsedJson = JSON.parse(rawText);
+      if (parsedJson.isValidProductEnquiry === false) {
+        return { success: false, rejected: true, error: 'Gemini determined email is not a valid product enquiry.' };
+      }
+
+      const cleanProd = (parsedJson.productName || '').trim();
+      if (!cleanProd) {
+        return { success: false, rejected: true, error: 'Gemini found no product name in enquiry email.' };
+      }
+
+      const enqList = Array.isArray(parsedJson.enquiredProductsList) && parsedJson.enquiredProductsList.length > 0
+        ? parsedJson.enquiredProductsList.map(s => String(s).trim()).filter(Boolean)
+        : [cleanProd];
+
+      const summaryParts = [
+        parsedJson.quantity ? `Quantity: ${parsedJson.quantity}` : '',
+        parsedJson.grade ? `Grade: ${parsedJson.grade}` : '',
+        parsedJson.orderValue ? `Probable Value: ${parsedJson.orderValue}` : '',
+        parsedJson.requirementType ? `Requirement Type: ${parsedJson.requirementType}` : ''
+      ].filter(Boolean);
+
+      return {
+        success: true,
+        source: `Gemini (${model})`,
+        data: {
+          query_id: uid ? `IMQ_UID_${uid}` : `IMQ${Math.floor(100000000 + Math.random() * 900000000)}`,
+          timestamp: new Date().toISOString(),
+          lead_source: 'IndiaMART Email Ingestion (Gemini AI)',
+          buyer: {
+            name: (parsedJson.buyerName || '').trim() || 'IndiaMART Buyer',
+            company: (parsedJson.buyerCompany || '').trim() || (parsedJson.memberSince ? `IndiaMART Member (${parsedJson.memberSince})` : 'IndiaMART Verified Buyer'),
+            email: (parsedJson.buyerEmail || '').trim() || (senderClean.toLowerCase().includes('indiamart.com') ? '' : (senderClean.match(/[\w.+-]+@[\w-]+\.[\w.]+/)?.[0] || '')),
+            phone: (parsedJson.buyerPhone || '').trim() || 'N/A',
+            location: {
+              city: (parsedJson.city || '').trim() || 'N/A',
+              state: (parsedJson.state || '').trim(),
+              country: (parsedJson.country || '').trim() || 'India'
+            },
+            memberSince: (parsedJson.memberSince || '').trim(),
+            productsOfInterest: (parsedJson.productsOfInterest || '').trim()
+          },
+          product: {
+            name: cleanProd,
+            category: 'IndiaMART Product Inquiry',
+            quantity: (parsedJson.quantity || '').trim() || 'As required',
+            grade: (parsedJson.grade || '').trim(),
+            orderValue: (parsedJson.orderValue || '').trim(),
+            requirementType: (parsedJson.requirementType || '').trim(),
+            requirement_details: summaryParts.join(' • ') || 'Details as specified in email enquiry'
+          },
+          enquiredProductsList: enqList,
+          status: { is_new: true, is_verified: true }
+        }
+      };
+    } catch (err) {
+      console.log(`${c.yellow}⚠️  Gemini (${model}) error: ${err.message}${c.reset}`);
+    }
+  }
+
+  return { success: false, fallbackNeeded: true, error: 'All Gemini models failed; falling back to local parser.' };
+}
+
+// ----------------------------------------------------------------------
 // 📖 Print Full Email Content & Parse in Terminal
 // ----------------------------------------------------------------------
 async function displayAndProcessEmail(rawBody, senderRaw, subjectRaw, dateRaw, uid = null) {
@@ -288,12 +432,40 @@ async function displayAndProcessEmail(rawBody, senderRaw, subjectRaw, dateRaw, u
 
   console.log(`[${getTs()}] ${c.green}${c.bold}🎯 FILTER VERDICT: MATCH! Enquiry email recognized (${senderClean}). Processing lead...${c.reset}`);
 
-  // Run parser (pass subjectClean so "Enquiry for <Product>" in subject is always extracted)
-  const parseResult = parseIndiaMartEmail(rawBody, senderClean, ALLOWED_SENDERS, subjectClean);
-  if (!parseResult.success) {
-    console.log(`[${getTs()}] ${c.red}❌ Parser Alert: ${parseResult.error}${c.reset}`);
+  // Pre-check UID against deleted/cached leads BEFORE calling Gemini so zero tokens are wasted on duplicates
+  const preQueryId = uid ? `IMQ_UID_${uid}` : null;
+  if (isLeadDeleted({ emailUid: uid, query_id: preQueryId })) {
+    console.log(`ℹ️ Lead (${preQueryId || uid || 'N/A'}) was previously deleted by user. Skipping duplicate re-processing.`);
     console.log(`${c.magenta}================================================================================${c.reset}\n`);
     return false;
+  }
+  if (uid && fs.existsSync(LEADS_FILE)) {
+    try {
+      const cachedLeads = JSON.parse(fs.readFileSync(LEADS_FILE, 'utf8') || '[]');
+      if (cachedLeads.some(item => item.emailUid === uid || (preQueryId && item.query_id === preQueryId))) {
+        console.log(`ℹ️  Lead (UID: ${uid}) already cached. Skipping duplicate.`);
+        return false;
+      }
+    } catch (_) {}
+  }
+
+  // Primary Approach: Gemini AI Extraction (returns 100% structured data)
+  let parseResult = await extractEnquiryWithGemini(rawBody, senderClean, subjectClean, uid);
+  if (parseResult.success) {
+    console.log(`[${getTs()}] ${c.green}🤖 Extracted enquiry data via ${parseResult.source}${c.reset}`);
+  } else if (parseResult.rejected) {
+    console.log(`[${getTs()}] ${c.red}❌ Gemini Filter: ${parseResult.error}${c.reset}`);
+    console.log(`${c.magenta}================================================================================${c.reset}\n`);
+    return false;
+  } else {
+    // Fallback Approach: Local Regex Parser (only used if Gemini is unavailable or fails)
+    console.log(`[${getTs()}] ${c.yellow}↩️  Using fallback local parser (${parseResult.error})${c.reset}`);
+    parseResult = parseIndiaMartEmail(rawBody, senderClean, ALLOWED_SENDERS, subjectClean);
+    if (!parseResult.success) {
+      console.log(`[${getTs()}] ${c.red}❌ Parser Alert: ${parseResult.error}${c.reset}`);
+      console.log(`${c.magenta}================================================================================${c.reset}\n`);
+      return false;
+    }
   }
 
   const lead = parseResult.data;
