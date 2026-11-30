@@ -277,17 +277,11 @@ async function displayAndProcessEmail(rawBody, senderRaw, subjectRaw, dateRaw, u
     return false;
   }
 
-  // Check sender against allowed senders list, @indiamart.com, @gmail.com, or "Enquiry for" subject
-  const isIndiaMartDomain = senderClean.toLowerCase().includes('@indiamart.com') || (rawBody || '').toLowerCase().includes('@indiamart.com');
-  const isGmailDomain = senderClean.toLowerCase().includes('@gmail.com');
-  const isEnquirySubject = /^(?:fwd:\s*|re:\s*)*enquiry for\b/i.test(subjectClean);
-  const isTargetMatch = isIndiaMartDomain || isGmailDomain || isEnquirySubject || ALLOWED_SENDERS.some(sender => 
-    senderClean.toLowerCase().includes(sender) || 
-    (rawBody || '').toLowerCase().includes(sender)
-  );
+  // Strictly process ONLY emails whose subject starts with "Enquiry" (allowing Fwd:/Re: prefixes)
+  const isEnquirySubject = /^(?:fwd:\s*|re:\s*)*enquiry\b/i.test(subjectClean);
 
-  if (!isTargetMatch) {
-    console.log(`[${getTs()}] ${c.red}⏭️  FILTER VERDICT: SKIPPED (Email is not from ${ALLOWED_SENDERS.join(' or ')}, @indiamart.com, @gmail.com, or "Enquiry for" subject)${c.reset}`);
+  if (!isEnquirySubject) {
+    console.log(`[${getTs()}] ${c.red}⏭️  FILTER VERDICT: SKIPPED (Subject "${subjectClean}" does not start with "Enquiry")${c.reset}`);
     console.log(`${c.magenta}================================================================================${c.reset}\n`);
     return false;
   }
@@ -1191,18 +1185,10 @@ async function pollInbox() {
     };
 
     let allMessages = [];
-    // Search all @indiamart.com senders (covers buyershelpdesk@, buyershelp+enq@, etc.),
-    // any non-indiamart configured senders, and any email with subject "Enquiry for"
+    // Strictly fetch emails whose subject starts with / contains "Enquiry" in the last 1 week
     const imapSearchQueries = [
-      { label: '@indiamart.com', criteria: [['SINCE', sinceDateStr], ['HEADER', 'FROM', 'indiamart.com']] },
-      { label: '@gmail.com', criteria: [['SINCE', sinceDateStr], ['HEADER', 'FROM', '@gmail.com']] },
-      { label: 'Subject: Enquiry for', criteria: [['SINCE', sinceDateStr], ['HEADER', 'SUBJECT', 'Enquiry for']] }
+      { label: 'Subject: Enquiry', criteria: [['SINCE', sinceDateStr], ['HEADER', 'SUBJECT', 'Enquiry']] }
     ];
-    for (const sender of ALLOWED_SENDERS) {
-      if (!sender.includes('indiamart.com') && !sender.includes('@gmail.com')) {
-        imapSearchQueries.push({ label: sender, criteria: [['SINCE', sinceDateStr], ['HEADER', 'FROM', sender]] });
-      }
-    }
 
     for (const q of imapSearchQueries) {
       try {

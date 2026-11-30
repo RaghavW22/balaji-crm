@@ -119,15 +119,19 @@ export const parseIndiaMartEmail = (rawEmailContent, senderEmail = '', allowedSe
     }
   }
 
+  const isEnquirySubject = /^(?:fwd:\s*|re:\s*)*enquiry\b/i.test(cleanSubject) || /^\s*(?:subject\s*:\s*)?(?:fwd:\s*|re:\s*)*enquiry\b/im.test(content);
   const isIndiaMartDomain = lowerSender.includes('@indiamart.com') || lowerContent.includes('@indiamart.com');
-  const isGmailDomain = lowerSender.includes('@gmail.com');
-  const isEnquirySubject = /^(?:fwd:\s*|re:\s*)*enquiry for\b/i.test(cleanSubject) || /^\s*(?:subject\s*:\s*)?(?:fwd:\s*|re:\s*)*enquiry for\b/im.test(content);
-  const isTargetSender = isIndiaMartDomain || isGmailDomain || isEnquirySubject || sendersList.some(s => lowerSender.includes(s) || lowerContent.includes(s));
+  const isConfiguredSender = sendersList.some(s => lowerSender.includes(s) || lowerContent.includes(s));
+
+  // Strictly require subject starting with "Enquiry" (allowing Fwd:/Re:), or legacy raw-body calls without subject from authorized senders
+  const isTargetSender = cleanSubject
+    ? isEnquirySubject
+    : (isEnquirySubject || isIndiaMartDomain || isConfiguredSender);
 
   if (!isTargetSender) {
     return {
       success: false,
-      error: `REJECTED: Email is not from an authorized IndiaMART sender (${sendersList.join(', ')}) or "Enquiry for" subject.`
+      error: `REJECTED: Email subject does not start with "Enquiry".`
     };
   }
 
@@ -192,34 +196,101 @@ export const parseIndiaMartEmail = (rawEmailContent, senderEmail = '', allowedSe
   const memberSince = extractField('Member since');
   const productsOfInterest = extractField('Products of Interest');
 
-  // 4. Extract Buyer Contact & Location (Regards section)
+  // 4. Extract Buyer Contact & Location (Regards section + labelled fields)
   let buyerName = '';
   let city = '';
   let state = '';
   let country = 'India';
 
+  // Extract Mobile / Phone (supports inline "Mobile: +91-...", multiline "Mobile\n:\n+91-...", "Phone:", "Mob:")
   let mobile = '';
-  const mobMatch = content.match(/Mobile\s*:\s*([+\d\s-,]+)/i);
+  const mobMatch =
+    content.match(/(?:Mobile|Mob|Phone|Contact(?:\s*No\.?)?)\s*(?::|\n\s*:\s*|\n)\s*([+\d][\d\s-]{6,}[\d])/i) ||
+    content.match(/(?:Mobile|Phone)\s*:\s*([+\d\s-,]+)/i);
   if (mobMatch) {
     mobile = mobMatch[1].split(',')[0].replace(/[✓✔\s]+$/, '').trim();
   }
 
   let buyerEmail = '';
-  const emailMatch = content.match(/(?:Email|E-mail)\s*:\s*([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i);
+  const emailMatch = content.match(/(?:Email|E-mail)\s*(?::|\n\s*:\s*|\n)\s*([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i);
   if (emailMatch) {
     buyerEmail = emailMatch[1].trim();
   }
 
-  const regardsMatch = content.match(/Regards\s*\n+([^\n]+)\n+([^\n]+)/i);
-  if (regardsMatch) {
-    buyerName = regardsMatch[1].trim();
-    const locParts = regardsMatch[2].trim().split(',').map(s => s.trim());
-    if (locParts.length >= 1) city = locParts[0];
-    if (locParts.length >= 2) state = locParts[1];
-    if (locParts.length >= 3) country = locParts[2];
-  } else {
+  // Extract everything after "Regards" (handles "Regards,", "Regards:", "Regards\n...", "Warm Regards,")
+  const regardsSectionMatch = content.match(/(?:Warm\s+)?Regards[,:\s]*\n+([\s\S]*?)(?=\n\s*(?:Below are|Buyer Details|Member since|Note:|Disclaimer|This email|View More|Reply Now|$))/i) ||
+                              content.match(/(?:Warm\s+)?Regards[,:\s]*\n+([\s\S]{1,400})/i);
+
+  if (regardsSectionMatch) {
+    const regardsLines = regardsSectionMatch[1]
+      .split('\n')
+      .map(l => l.replace(/[*_~`]+/g, '').trim())
+      .filter(l => l && !/^[-_=]{3,}$/.test(l));
+
+    for (const line of regardsLines) {
+      // Check if this line contains a mobile/phone number
+      const linePhoneMatch = line.match(/(?:(?:Mobile|Mob|Phone|Ph|Tel|Call|Contact)\s*[:\-]?\s*)?(\+?\d[\d\s-]{8,15}\d)/i);
+      if (linePhoneMatch && !mobile && linePhoneMatch[1].replace(/\D/g, '').length >= 8) {
+        mobile = linePhoneMatch[1].replace(/[✓✔\s]+$/, '').trim();
+        continue;
+      }
+      if (/^(?:Mobile|Mob|Phone|Ph|Tel|Email|E-mail|Address|Website|Web)\b/i.test(line)) {
+        // Extract email if present on this line
+        if (!buyerEmail) {
+          const inlineEm = line.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
+          if (inlineEm) buyerEmail = inlineEm[1].trim();
+        }
+        continue;
+      }
+      // Extract email if a standalone email line appears under Regards
+      if (/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(line)) {
+        if (!buyerEmail) buyerEmail = line;
+        continue;
+      }
+
+      // First non-label, non-phone, non-email line after Regards is the Customer Name
+      if (!buyerName) {
+        buyerName = line;
+        continue;
+      }
+
+      // Next line(s) after Customer Name: Location (City, State, Country) or Company
+      if (!city) {
+        const locParts = line.split(',').map(s => s.trim()).filter(Boolean);
+        if (locParts.length >= 2) {
+          city = locParts[0];
+          state = locParts[1];
+          if (locParts.length >= 3) country = locParts[2];
+        } else if (locParts.length === 1) {
+          city = locParts[0];
+        }
+      }
+    }
+  }
+
+  // Fallback for Buyer Name from "Buyer Name:" label, Subject ("from <Name> via IndiaMART"), or "Hi <Name>"
+  if (!buyerName) {
+    const labelledName = extractField('Buyer Name') || extractField('Customer Name') || extractField('Name');
+    if (labelledName) {
+      buyerName = labelledName;
+    } else if (cleanSubject) {
+      const subjBuyer = cleanSubject.match(/\bfrom\s+(.+?)(?:\s+via\s+IndiaMART|\s*$)/i);
+      if (subjBuyer && subjBuyer[1].trim()) {
+        buyerName = subjBuyer[1].trim();
+      }
+    }
+  }
+  if (!buyerName) {
     const hiMatch = content.match(/Hi\s+([^,\n]+)/i);
     buyerName = hiMatch ? hiMatch[1].trim() : 'IndiaMART Buyer';
+  }
+
+  // Final fallback for mobile anywhere in body if still empty
+  if (!mobile) {
+    const anyIndianMob = content.match(/(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}/);
+    if (anyIndianMob) {
+      mobile = anyIndianMob[0].trim();
+    }
   }
 
   // Helper: check if line is purely price / currency / unit info without product name words
