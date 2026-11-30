@@ -353,6 +353,14 @@ export const parseIndiaMartEmail = (rawEmailContent, senderEmail = '', allowedSe
     }
   }
 
+  const finalProductName = searchedProduct || (enquiredProductsList[0] ? cleanProductName(enquiredProductsList[0]) : '');
+  if (!finalProductName) {
+    return {
+      success: false,
+      error: 'REJECTED: No product name found in enquiry email.'
+    };
+  }
+
   const queryId = `IMQ${Math.floor(100000000 + Math.random() * 900000000)}`;
 
   const requirementSummaryParts = [
@@ -374,15 +382,15 @@ export const parseIndiaMartEmail = (rawEmailContent, senderEmail = '', allowedSe
         email: buyerEmail || (lowerSender.includes('indiamart.com') ? '' : senderEmail) || '',
         phone: mobile || 'N/A',
         location: {
-          city: city || 'Nagpur',
-          state: state || 'Maharashtra',
+          city: city || 'N/A',
+          state: state || '',
           country: country || 'India'
         },
         memberSince: memberSince,
         productsOfInterest: productsOfInterest
       },
       product: {
-        name: searchedProduct || (enquiredProductsList[0] ? cleanProductName(enquiredProductsList[0]) : 'General Industrial Product'),
+        name: finalProductName,
         category: 'IndiaMART Product Inquiry',
         quantity: quantity || 'As required',
         grade: grade,

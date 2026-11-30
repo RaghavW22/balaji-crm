@@ -755,7 +755,7 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
                                   color: em.isIndiaMart ? 'var(--accent-emerald)' : 'var(--text-muted)'
                                 }}
                               >
-                                {em.isIndiaMart ? 'IndiaMART / Target' : 'General'}
+                                {em.isIndiaMart ? 'Target (Enquiry)' : 'General'}
                               </span>
                               <span style={{ color: 'var(--accent-cyan)', display: 'inline-flex', alignItems: 'center' }}>
                                 {isExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}

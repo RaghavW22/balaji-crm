@@ -1359,8 +1359,8 @@ async function pollInbox() {
               dateVal = Array.isArray(hdrObj.date) ? hdrObj.date[0] : (hdrObj.date || dateVal);
             }
           }
-          const lowerFrom = String(fromVal).toLowerCase();
-          const isIndiaMart = lowerFrom.includes('@indiamart.com') || ALLOWED_SENDERS.some(s => lowerFrom.includes(s.toLowerCase()));
+          const cleanSubj = String(subjectVal).trim();
+          const isIndiaMart = /^(?:fwd:\s*|re:\s*)*enquiry\b/i.test(cleanSubj);
           const fullBody = (uid && (fetchedBodiesByUid.get(uid) ?? existingBodiesByUid.get(uid))) || '';
           recentEntries.push({
             uid,
@@ -1426,7 +1426,7 @@ const apiServer = http.createServer((req, res) => {
     if (fs.existsSync(LEADS_FILE)) {
       try {
         leads = JSON.parse(fs.readFileSync(LEADS_FILE, 'utf8') || '[]');
-        leads = leads.filter(l => !isLeadDeleted(l));
+        leads = leads.filter(l => !isLeadDeleted(l) && !(l.product?.name === 'General Industrial Product' && l.buyer?.name === 'IndiaMART Buyer'));
       } catch (_) {}
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1454,7 +1454,7 @@ const apiServer = http.createServer((req, res) => {
       if (fs.existsSync(LEADS_FILE)) {
         try {
           leads = JSON.parse(fs.readFileSync(LEADS_FILE, 'utf8') || '[]');
-          leads = leads.filter(l => !isLeadDeleted(l));
+          leads = leads.filter(l => !isLeadDeleted(l) && !(l.product?.name === 'General Industrial Product' && l.buyer?.name === 'IndiaMART Buyer'));
         } catch (_) {}
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });

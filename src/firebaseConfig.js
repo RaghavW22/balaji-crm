@@ -218,7 +218,8 @@ export const fetchLeadsFromFirestore = async (userId) => {
         const data = docSnap.data();
         const itemTimestamp = new Date(data.timestamp || data.createdAt).getTime();
 
-        if (now - itemTimestamp > SEVEN_DAYS_MS) {
+        const isPlaceholderLead = data.product?.name === 'General Industrial Product' && data.buyer?.name === 'IndiaMART Buyer';
+        if (now - itemTimestamp > SEVEN_DAYS_MS || isPlaceholderLead) {
           deletePromises.push(deleteDoc(doc(db, "users", wsId, "leads", docSnap.id)));
         } else {
           leads.push({ id: docSnap.id, ...data });
@@ -240,8 +241,8 @@ export const fetchLeadsFromFirestore = async (userId) => {
         const data = docSnap.data();
         const itemTimestamp = new Date(data.timestamp || data.createdAt).getTime();
 
-        if (now - itemTimestamp > SEVEN_DAYS_MS) {
-          // expired
+        if (now - itemTimestamp > SEVEN_DAYS_MS || (data.product?.name === 'General Industrial Product' && data.buyer?.name === 'IndiaMART Buyer')) {
+          // expired or invalid placeholder
           return;
         }
 
@@ -529,6 +530,7 @@ export const subscribeLeadsFromFirestore = (userId, callback) => {
       const seenSignatures = new Set();
       snapshot.forEach((docSnap) => {
         const data = docSnap.data();
+        if (data.product?.name === 'General Industrial Product' && data.buyer?.name === 'IndiaMART Buyer') return;
         const uidKey = data.emailUid ? String(data.emailUid) : null;
         const qKey = data.query_id ? String(data.query_id) : null;
         const sigKey = `${data.subject || ''}|${data.buyer?.email || ''}|${data.product?.name || ''}`.toLowerCase();
