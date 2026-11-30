@@ -119,6 +119,7 @@ const PROCESSED_UIDS_FILE = './processed_uids.json';
 const DELETED_LEADS_FILE = './deleted_leads_cache.json'; // Tracks deleted lead identifiers to prevent resurrection
 const PRODUCTS_FILE      = './products_cache.json';    // Written by frontend via POST /api/sync-products
 const SENT_REPLIES_FILE  = './sent_replies_cache.json'; // Stores all auto-reply emails sent by the backend
+const RECENT_EMAILS_FILE = './recent_emails_cache.json'; // Rolling window of last 10 inbox emails from any sender
 
 // Load or initialize processed UIDs
 let processedUids = new Set();
@@ -208,6 +209,40 @@ function saveSentReplyToCache(replyData) {
     // Keep last 200 sent replies
     if (existing.length > 200) existing = existing.slice(0, 200);
     fs.writeFileSync(SENT_REPLIES_FILE, JSON.stringify(existing, null, 2));
+  } catch (_) {}
+}
+
+// Helper to maintain a rolling list of the last 10 inbox emails from ANY sender
+// (Newest first; when a new email arrives, the 10th oldest is dropped)
+function updateRecentEmailsCache(newEntries = []) {
+  try {
+    let existing = [];
+    if (fs.existsSync(RECENT_EMAILS_FILE)) {
+      try {
+        existing = JSON.parse(fs.readFileSync(RECENT_EMAILS_FILE, 'utf8') || '[]');
+        if (!Array.isArray(existing)) existing = [];
+      } catch (_) {
+        existing = [];
+      }
+    }
+
+    const byKey = new Map();
+    for (const item of [...newEntries, ...existing]) {
+      const key = item.uid ? `uid:${item.uid}` : `${item.from}|${item.subject}|${item.date}`;
+      if (!byKey.has(key)) {
+        byKey.set(key, item);
+      }
+    }
+
+    const merged = Array.from(byKey.values());
+    merged.sort((a, b) => {
+      const uidDiff = (Number(b.uid) || 0) - (Number(a.uid) || 0);
+      if (uidDiff !== 0) return uidDiff;
+      return new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime();
+    });
+
+    const top10 = merged.slice(0, 10);
+    fs.writeFileSync(RECENT_EMAILS_FILE, JSON.stringify(top10, null, 2));
   } catch (_) {}
 }
 
@@ -1200,6 +1235,57 @@ async function pollInbox() {
         }
       }
     }
+
+    // ── Recent 10 Inbox Emails from ANY sender (for Settings Monitor only; does NOT create enquiries) ──
+    try {
+      const headerOnlyOptions = {
+        bodies: ['HEADER.FIELDS (FROM SUBJECT DATE)'],
+        markSeen: false
+      };
+      const allInboxMsgs = await withTimeout(
+        connection.search([['SINCE', sinceDateStr]], headerOnlyOptions),
+        20000,
+        'Recent inbox headers scan timed out (20s)'
+      );
+      if (Array.isArray(allInboxMsgs) && allInboxMsgs.length > 0) {
+        allInboxMsgs.sort((a, b) => (b.attributes?.uid || 0) - (a.attributes?.uid || 0));
+        const latestTen = allInboxMsgs.slice(0, 10);
+        const recentEntries = [];
+        for (const item of latestTen) {
+          const uid = item.attributes?.uid || null;
+          const hdrPart = item.parts?.find(p => p.which && p.which.toUpperCase().startsWith('HEADER'));
+          let fromVal = 'Unknown Sender';
+          let subjectVal = '(No Subject)';
+          let dateVal = item.attributes?.date || new Date().toISOString();
+
+          if (hdrPart && hdrPart.body) {
+            if (typeof hdrPart.body === 'string') {
+              const parsedHdr = await simpleParser(hdrPart.body);
+              fromVal = parsedHdr.from?.text || fromVal;
+              subjectVal = parsedHdr.subject || subjectVal;
+              dateVal = parsedHdr.date ? parsedHdr.date.toISOString() : dateVal;
+            } else {
+              const hdrObj = hdrPart.body;
+              fromVal = Array.isArray(hdrObj.from) ? hdrObj.from[0] : (hdrObj.from || fromVal);
+              subjectVal = Array.isArray(hdrObj.subject) ? hdrObj.subject[0] : (hdrObj.subject || subjectVal);
+              dateVal = Array.isArray(hdrObj.date) ? hdrObj.date[0] : (hdrObj.date || dateVal);
+            }
+          }
+          const lowerFrom = String(fromVal).toLowerCase();
+          const isIndiaMart = ALLOWED_SENDERS.some(s => lowerFrom.includes(s.toLowerCase()));
+          recentEntries.push({
+            uid,
+            from: String(fromVal).trim(),
+            subject: String(subjectVal).trim(),
+            date: new Date(dateVal).toISOString(),
+            isIndiaMart
+          });
+        }
+        updateRecentEmailsCache(recentEntries);
+      }
+    } catch (recentErr) {
+      console.warn(`[${getTs()}] Recent 10 emails scan notice:`, recentErr.message);
+    }
   } catch (error) {
     console.log(`[${getTs()}] ${c.red}❌ IMAP Notice: ${error.message}${c.reset}`);
     if (error.message.includes('simultaneous connections')) {
@@ -1255,6 +1341,20 @@ const apiServer = http.createServer((req, res) => {
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ success: true, count: leads.length, leads }));
+    return;
+  }
+
+  // ── GET /api/recent-emails — last 10 inbox emails from ANY sender (rolling window) ──
+  if (req.url === '/api/recent-emails' && req.method === 'GET') {
+    let emails = [];
+    if (fs.existsSync(RECENT_EMAILS_FILE)) {
+      try {
+        emails = JSON.parse(fs.readFileSync(RECENT_EMAILS_FILE, 'utf8') || '[]');
+        if (!Array.isArray(emails)) emails = [];
+      } catch (_) {}
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: true, count: emails.length, emails: emails.slice(0, 10) }));
     return;
   }
 
