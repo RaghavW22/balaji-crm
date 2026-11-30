@@ -344,15 +344,23 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
             !deletedIds.has(String(l.id)) && !deletedIds.has(String(l.query_id))
           );
           setInquiries(prev => {
-            // Merge live leads with any local leads
+            // Merge live leads with any local leads, strictly deduplicating by UID, query_id, or email signature
             const map = new Map();
-            activeLive.forEach(l => map.set(l.query_id || l.id, l));
-            prev.forEach(l => {
+            const seenUids = new Set();
+            const seenSigs = new Set();
+            const addLeadIfUnique = (l) => {
               const k = l.query_id || l.id;
-              if (!map.has(k) && !deletedIds.has(String(k))) {
-                map.set(k, l);
-              }
-            });
+              if (deletedIds.has(String(k)) || deletedIds.has(String(l.id))) return;
+              if (l.emailUid && seenUids.has(String(l.emailUid))) return;
+              const sig = l.subject ? `${l.subject}|${l.buyer?.email || ''}|${l.product?.name || ''}`.toLowerCase() : null;
+              if (sig && seenSigs.has(sig)) return;
+              if (map.has(k)) return;
+              map.set(k, l);
+              if (l.emailUid) seenUids.add(String(l.emailUid));
+              if (sig) seenSigs.add(sig);
+            };
+            activeLive.forEach(addLeadIfUnique);
+            prev.forEach(addLeadIfUnique);
             return Array.from(map.values());
           });
         }

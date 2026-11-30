@@ -159,11 +159,26 @@ export const fetchApiSettingsFromFirestore = async (userId) => {
 };
 
 /**
- * Add an Email Buyer Product Request to Firestore Database
+ * Add/Upsert an Email Buyer Product Request to Firestore Database.
+ * Uses a deterministic document ID based on emailUid or query_id so the same
+ * product request is NEVER saved multiple times across refreshes or multiple user logins.
  */
 export const saveLeadToFirestore = async (userId, leadData) => {
   try {
     const wsId = resolveWorkspaceId(userId);
+    const rawKey = leadData?.emailUid
+      ? `lead_uid_${leadData.emailUid}`
+      : (leadData?.query_id ? `lead_${String(leadData.query_id).replace(/[^a-zA-Z0-9_-]/g, '_')}` : null);
+
+    if (rawKey) {
+      const leadDocRef = doc(db, "users", wsId, "leads", rawKey);
+      await setDoc(leadDocRef, {
+        ...leadData,
+        createdAt: leadData.createdAt || leadData.timestamp || new Date().toISOString()
+      }, { merge: true });
+      return { success: true, id: rawKey };
+    }
+
     const leadsRef = collection(db, "users", wsId, "leads");
     const docRef = await addDoc(leadsRef, {
       ...leadData,
@@ -509,8 +524,24 @@ export const subscribeLeadsFromFirestore = (userId, callback) => {
     const q = query(leadsRef, orderBy("createdAt", "desc"));
     return onSnapshot(q, (snapshot) => {
       const leads = [];
+      const seenUids = new Set();
+      const seenQueries = new Set();
+      const seenSignatures = new Set();
       snapshot.forEach((docSnap) => {
-        leads.push({ id: docSnap.id, ...docSnap.data() });
+        const data = docSnap.data();
+        const uidKey = data.emailUid ? String(data.emailUid) : null;
+        const qKey = data.query_id ? String(data.query_id) : null;
+        const sigKey = `${data.subject || ''}|${data.buyer?.email || ''}|${data.product?.name || ''}`.toLowerCase();
+
+        if (uidKey && seenUids.has(uidKey)) return;
+        if (qKey && seenQueries.has(qKey)) return;
+        if (data.subject && seenSignatures.has(sigKey)) return;
+
+        if (uidKey) seenUids.add(uidKey);
+        if (qKey) seenQueries.add(qKey);
+        if (data.subject) seenSignatures.add(sigKey);
+
+        leads.push({ id: docSnap.id, ...data });
       });
       callback(leads);
     }, (error) => {

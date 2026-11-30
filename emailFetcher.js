@@ -178,12 +178,18 @@ function saveLeadToCache(leadData) {
     // Prevent duplicate entries:
     // 1) Same emailUid
     // 2) Same query_id
-    // 3) Same buyer phone AND same product name (prevents duplicate forwards of the exact same inquiry)
+    // 3) Same buyer phone (when not N/A) AND same product name
+    // 4) Same subject AND same buyer email AND same product name
     const isDup = existing.some(item => 
       (leadData.emailUid && item.emailUid === leadData.emailUid) ||
       (leadData.query_id && item.query_id === leadData.query_id) ||
-      (item.buyer?.phone && leadData.buyer?.phone && 
+      (item.buyer?.phone && leadData.buyer?.phone &&
+       leadData.buyer.phone !== 'N/A' &&
        item.buyer.phone === leadData.buyer.phone && 
+       item.product?.name === leadData.product?.name) ||
+      (item.subject && leadData.subject &&
+       item.subject === leadData.subject &&
+       (item.buyer?.email || '') === (leadData.buyer?.email || '') &&
        item.product?.name === leadData.product?.name)
     );
     if (!isDup) {
@@ -265,16 +271,23 @@ async function displayAndProcessEmail(rawBody, senderRaw, subjectRaw, dateRaw, u
   console.log(rawBody ? rawBody.trim() : `${c.gray}(Empty message body)${c.reset}`);
   console.log(`${c.cyan}--------------------------------------------------------------------------------${c.reset}`);
 
-  // Check sender against allowed senders list, @indiamart.com domain, or "Enquiry for" subject
+  // Skip our own outgoing/self emails so we never re-ingest auto-replies
+  if (SELLER_EMAIL && senderClean.toLowerCase().includes(SELLER_EMAIL.toLowerCase())) {
+    console.log(`[${getTs()}] ${c.gray}⏭️  SKIPPED: Email is from own mailbox (${SELLER_EMAIL})${c.reset}`);
+    return false;
+  }
+
+  // Check sender against allowed senders list, @indiamart.com, @gmail.com, or "Enquiry for" subject
   const isIndiaMartDomain = senderClean.toLowerCase().includes('@indiamart.com') || (rawBody || '').toLowerCase().includes('@indiamart.com');
+  const isGmailDomain = senderClean.toLowerCase().includes('@gmail.com');
   const isEnquirySubject = /^(?:fwd:\s*|re:\s*)*enquiry for\b/i.test(subjectClean);
-  const isTargetMatch = isIndiaMartDomain || isEnquirySubject || ALLOWED_SENDERS.some(sender => 
+  const isTargetMatch = isIndiaMartDomain || isGmailDomain || isEnquirySubject || ALLOWED_SENDERS.some(sender => 
     senderClean.toLowerCase().includes(sender) || 
     (rawBody || '').toLowerCase().includes(sender)
   );
 
   if (!isTargetMatch) {
-    console.log(`[${getTs()}] ${c.red}⏭️  FILTER VERDICT: SKIPPED (Email is not from ${ALLOWED_SENDERS.join(' or ')}, @indiamart.com, or "Enquiry for" subject)${c.reset}`);
+    console.log(`[${getTs()}] ${c.red}⏭️  FILTER VERDICT: SKIPPED (Email is not from ${ALLOWED_SENDERS.join(' or ')}, @indiamart.com, @gmail.com, or "Enquiry for" subject)${c.reset}`);
     console.log(`${c.magenta}================================================================================${c.reset}\n`);
     return false;
   }
@@ -290,10 +303,34 @@ async function displayAndProcessEmail(rawBody, senderRaw, subjectRaw, dateRaw, u
   }
 
   const lead = parseResult.data;
+  // Deterministic query_id based on email UID so the same email never creates duplicate entries
+  if (uid) {
+    lead.emailUid = uid;
+    lead.query_id = `IMQ_UID_${uid}`;
+  }
+
   if (isLeadDeleted({ ...lead, emailUid: uid })) {
     console.log(`ℹ️ Lead (${lead.query_id || uid || 'N/A'}) was previously deleted by user. Skipping duplicate re-processing.`);
     console.log(`${c.magenta}================================================================================${c.reset}\n`);
     return false;
+  }
+
+  // Check if this email/lead was already cached before sending auto-reply (ensures strictly 1 time processing)
+  if (fs.existsSync(LEADS_FILE)) {
+    try {
+      const cachedLeads = JSON.parse(fs.readFileSync(LEADS_FILE, 'utf8') || '[]');
+      const alreadyCached = cachedLeads.some(item =>
+        (uid && item.emailUid === uid) ||
+        (lead.query_id && item.query_id === lead.query_id) ||
+        (item.subject && subjectClean && item.subject === subjectClean &&
+         (item.buyer?.email || '') === (lead.buyer?.email || '') &&
+         item.product?.name === lead.product?.name)
+      );
+      if (alreadyCached) {
+        console.log(`ℹ️  Lead (UID: ${uid || 'N/A'} | "${lead.product?.name}") already processed once. Skipping duplicate.`);
+        return false;
+      }
+    } catch (_) {}
   }
   console.log(`\n${c.green}📋 EXTRACTED CRM LEAD INFORMATION:${c.reset}`);
   console.log(`     • ${c.bold}Product Name   :${c.reset} ${c.cyan}${lead.product?.name}${c.reset}`);
@@ -1158,10 +1195,11 @@ async function pollInbox() {
     // any non-indiamart configured senders, and any email with subject "Enquiry for"
     const imapSearchQueries = [
       { label: '@indiamart.com', criteria: [['SINCE', sinceDateStr], ['HEADER', 'FROM', 'indiamart.com']] },
+      { label: '@gmail.com', criteria: [['SINCE', sinceDateStr], ['HEADER', 'FROM', '@gmail.com']] },
       { label: 'Subject: Enquiry for', criteria: [['SINCE', sinceDateStr], ['HEADER', 'SUBJECT', 'Enquiry for']] }
     ];
     for (const sender of ALLOWED_SENDERS) {
-      if (!sender.includes('indiamart.com')) {
+      if (!sender.includes('indiamart.com') && !sender.includes('@gmail.com')) {
         imapSearchQueries.push({ label: sender, criteria: [['SINCE', sinceDateStr], ['HEADER', 'FROM', sender]] });
       }
     }

@@ -120,8 +120,9 @@ export const parseIndiaMartEmail = (rawEmailContent, senderEmail = '', allowedSe
   }
 
   const isIndiaMartDomain = lowerSender.includes('@indiamart.com') || lowerContent.includes('@indiamart.com');
+  const isGmailDomain = lowerSender.includes('@gmail.com');
   const isEnquirySubject = /^(?:fwd:\s*|re:\s*)*enquiry for\b/i.test(cleanSubject) || /^\s*(?:subject\s*:\s*)?(?:fwd:\s*|re:\s*)*enquiry for\b/im.test(content);
-  const isTargetSender = isIndiaMartDomain || isEnquirySubject || sendersList.some(s => lowerSender.includes(s) || lowerContent.includes(s));
+  const isTargetSender = isIndiaMartDomain || isGmailDomain || isEnquirySubject || sendersList.some(s => lowerSender.includes(s) || lowerContent.includes(s));
 
   if (!isTargetSender) {
     return {
