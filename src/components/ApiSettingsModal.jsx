@@ -16,9 +16,11 @@ import {
   Settings,
   Mail,
   ToggleLeft,
-  ToggleRight
+  ToggleRight,
+  Image
 } from 'lucide-react';
 import { saveApiSettingsToFirestore, fetchApiSettingsFromFirestore, clearAllLeadsFromFirestore } from '../firebaseConfig';
+import { getCloudinaryConfig, saveCloudinaryConfigLocally } from '../utils/cloudinaryUpload';
 
 export const DEFAULT_BACKEND_API_URL = 'https://balaji-email-engine.onrender.com';
 
@@ -36,6 +38,10 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
   // Email Auto-Reply State
   const [autoReplyEnabled, setAutoReplyEnabled] = useState(true);
   const [autoReplySenderName, setAutoReplySenderName] = useState('Balaji Enterprises');
+
+  // Cloudinary Direct Image Upload Config
+  const [cloudinaryCloudName, setCloudinaryCloudName] = useState(() => getCloudinaryConfig().cloudName);
+  const [cloudinaryUploadPreset, setCloudinaryUploadPreset] = useState(() => getCloudinaryConfig().uploadPreset);
 
   // Backend API URL State (Render Cloud)
   const [backendApiUrl, setBackendApiUrl] = useState(() => {
@@ -137,6 +143,11 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
       const storedAutoReply = localStorage.getItem('auto_reply_email_enabled');
       setAutoReplyEnabled(storedAutoReply === null ? true : storedAutoReply === 'true');
       setAutoReplySenderName(localStorage.getItem('auto_reply_sender_name') || 'Balaji Enterprises');
+
+      // Cloudinary local fallbacks
+      const cloudCfg = getCloudinaryConfig();
+      setCloudinaryCloudName(cloudCfg.cloudName);
+      setCloudinaryUploadPreset(cloudCfg.uploadPreset);
       
       const savedUrl = localStorage.getItem('backend_api_url');
       if (!savedUrl || savedUrl.includes('localhost') || savedUrl.includes('127.0.0.1')) {
@@ -157,6 +168,14 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
           if (res.data.whatsappSenderNumber !== undefined) setWhatsappSenderNumber(res.data.whatsappSenderNumber);
           if (res.data.autoReplyEnabled !== undefined) setAutoReplyEnabled(res.data.autoReplyEnabled);
           if (res.data.autoReplySenderName !== undefined) setAutoReplySenderName(res.data.autoReplySenderName);
+          if (res.data.cloudinaryCloudName !== undefined) {
+            setCloudinaryCloudName(res.data.cloudinaryCloudName);
+            localStorage.setItem('cloudinary_cloud_name', res.data.cloudinaryCloudName);
+          }
+          if (res.data.cloudinaryUploadPreset !== undefined) {
+            setCloudinaryUploadPreset(res.data.cloudinaryUploadPreset);
+            localStorage.setItem('cloudinary_upload_preset', res.data.cloudinaryUploadPreset);
+          }
           
           if (res.data.backendApiUrl && !res.data.backendApiUrl.includes('localhost') && !res.data.backendApiUrl.includes('127.0.0.1')) {
             setBackendApiUrl(res.data.backendApiUrl);
@@ -195,6 +214,9 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
       // Email Auto-Reply Payload
       autoReplyEnabled,
       autoReplySenderName: autoReplySenderName.trim(),
+      // Cloudinary Image Hosting Payload
+      cloudinaryCloudName: cloudinaryCloudName.trim(),
+      cloudinaryUploadPreset: cloudinaryUploadPreset.trim(),
       // Backend URL
       backendApiUrl: cleanBackendUrl
     };
@@ -209,6 +231,7 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
     localStorage.setItem('backend_api_url', cleanBackendUrl);
     localStorage.setItem('auto_reply_email_enabled', String(autoReplyEnabled));
     localStorage.setItem('auto_reply_sender_name', autoReplySenderName.trim());
+    saveCloudinaryConfigLocally(settingsData.cloudinaryCloudName, settingsData.cloudinaryUploadPreset);
 
     // Sync with Firestore Database
     if (user && user.uid) {
@@ -563,6 +586,51 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
                 <p style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '0.35rem' }}>
                   This name appears as the sender in the reply email (e.g. &quot;Balaji Enterprises &lt;your@gmail.com&gt;&quot;).
                 </p>
+              </div>
+            </div>
+
+            {/* ── CLOUDINARY DIRECT IMAGE UPLOAD SECTION ── */}
+            <div style={{ borderTop: '1px solid var(--glass-border)', paddingTop: '1.1rem', marginTop: '0.4rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.75rem' }}>
+                <Image size={17} style={{ color: 'var(--accent-emerald)' }} />
+                <span style={{ fontSize: '0.9rem', fontWeight: '700', color: 'var(--text-primary)' }}>
+                  Cloudinary Image Upload (Catalog Photos)
+                </span>
+              </div>
+              <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.85rem', lineHeight: '1.5' }}>
+                Enables direct photo uploads from your device/folder into the Product Catalog. Create a free account at{' '}
+                <a href="https://cloudinary.com" target="_blank" rel="noreferrer" style={{ color: 'var(--accent-cyan)', fontWeight: 600 }}>cloudinary.com</a>{' '}
+                and create an <strong>Unsigned Upload Preset</strong> under <em>Settings → Upload → Upload presets</em>.
+              </p>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="cloudinary-cloud-name" style={{ fontSize: '0.8rem' }}>
+                    Cloud Name
+                  </label>
+                  <input
+                    id="cloudinary-cloud-name"
+                    type="text"
+                    className="form-input"
+                    style={{ paddingLeft: '0.85rem' }}
+                    placeholder="e.g. dxyz123abc"
+                    value={cloudinaryCloudName}
+                    onChange={(e) => setCloudinaryCloudName(e.target.value)}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="cloudinary-upload-preset" style={{ fontSize: '0.8rem' }}>
+                    Unsigned Upload Preset
+                  </label>
+                  <input
+                    id="cloudinary-upload-preset"
+                    type="text"
+                    className="form-input"
+                    style={{ paddingLeft: '0.85rem' }}
+                    placeholder="e.g. balaji_unsigned"
+                    value={cloudinaryUploadPreset}
+                    onChange={(e) => setCloudinaryUploadPreset(e.target.value)}
+                  />
+                </div>
               </div>
             </div>
 

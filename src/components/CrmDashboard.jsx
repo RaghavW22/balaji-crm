@@ -36,7 +36,9 @@ import {
   Pause,
   Power,
   Send,
-  Edit2
+  Edit2,
+  Upload,
+  FolderOpen
 } from 'lucide-react';
 import {
   logoutUser,
@@ -57,6 +59,7 @@ import {
 } from '../firebaseConfig';
 import ApiSettingsModal from './ApiSettingsModal';
 import { parseIndiaMartEmail, DEFAULT_TARGET_SENDER, INDIAMART_SENDER_EMAIL } from '../utils/indiamartParser';
+import { uploadImageToCloudinary, getCloudinaryConfig, saveCloudinaryConfigLocally } from '../utils/cloudinaryUpload';
 
 export const DEFAULT_BACKEND_API_URL = 'https://balaji-email-engine.onrender.com';
 
@@ -164,6 +167,10 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
     specs: ''
   });
 
+  // Cloudinary Direct Upload State
+  const [isUploadingMainImg, setIsUploadingMainImg] = useState(false);
+  const [isUploadingExtraImgs, setIsUploadingExtraImgs] = useState(false);
+
   // Toggle Master Auto-Reply System (START / STOP Handler)
   const toggleAutoReplySystem = async () => {
     const newState = !isAutoReplyEnabled;
@@ -217,6 +224,11 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
             localStorage.setItem('backend_api_url', DEFAULT_BACKEND_API_URL);
             saveApiSettingsToFirestore(user.uid, { backendApiUrl: DEFAULT_BACKEND_API_URL }).catch(() => {});
           }
+        }
+        if (settingsRes.data.cloudinaryCloudName !== undefined || settingsRes.data.cloudinaryUploadPreset !== undefined) {
+          const cName = settingsRes.data.cloudinaryCloudName || getCloudinaryConfig().cloudName;
+          const uPreset = settingsRes.data.cloudinaryUploadPreset || getCloudinaryConfig().uploadPreset;
+          saveCloudinaryConfigLocally(cName, uPreset);
         }
       }
 
@@ -522,6 +534,52 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
     });
 
     setIsFetchingEmail(false);
+  };
+
+  // Upload Main Product Image directly from local folder to Cloudinary
+  const handleMainImageFileUpload = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setIsUploadingMainImg(true);
+    setProductFormNotice(null);
+    try {
+      const secureUrl = await uploadImageToCloudinary(file);
+      setNewProduct(prev => ({ ...prev, imageUrl: secureUrl }));
+      setProductFormNotice({ type: 'success', text: `Uploaded "${file.name}" to Cloudinary!` });
+    } catch (err) {
+      setProductFormNotice({ type: 'error', text: err.message });
+    } finally {
+      setIsUploadingMainImg(false);
+    }
+  };
+
+  // Upload Additional Product Images (single or multiple) directly from local folder to Cloudinary
+  const handleExtraImagesFileUpload = async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    setIsUploadingExtraImgs(true);
+    setProductFormNotice(null);
+    try {
+      const uploadedUrls = [];
+      for (const file of files) {
+        const secureUrl = await uploadImageToCloudinary(file);
+        uploadedUrls.push(secureUrl);
+      }
+      setNewProduct(prev => {
+        const existing = (prev.extraImageUrls || '').trim();
+        const combined = existing ? `${existing}\n${uploadedUrls.join('\n')}` : uploadedUrls.join('\n');
+        return { ...prev, extraImageUrls: combined };
+      });
+      setProductFormNotice({ type: 'success', text: `Uploaded ${uploadedUrls.length} extra image(s) to Cloudinary!` });
+    } catch (err) {
+      setProductFormNotice({ type: 'error', text: err.message });
+    } finally {
+      setIsUploadingExtraImgs(false);
+    }
   };
 
   // Open Add Product Modal (clean form)
@@ -2083,43 +2141,108 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                 </div>
               </div>
 
-              {/* 4. Product Image URL */}
+              {/* 4. Main Product Image (Direct Folder Upload via Cloudinary) */}
               <div className="form-group">
-                <label className="form-label">4. Main Product Image URL</label>
-                <div className="input-container">
-                  <Image size={16} className="input-icon" />
-                  <input
-                    type="text"
-                    className="form-input"
-                    placeholder="Paste image URL (e.g. https://domain.com/photo.jpg)"
-                    value={newProduct.imageUrl}
-                    onChange={(e) => setNewProduct({ ...newProduct, imageUrl: e.target.value })}
-                  />
+                <label className="form-label">4. Main Product Image</label>
+
+                <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <label
+                    htmlFor="main-product-image-upload"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.45rem',
+                      padding: '0.55rem 0.95rem',
+                      borderRadius: '8px',
+                      background: isUploadingMainImg ? 'rgba(99, 102, 241, 0.2)' : 'linear-gradient(135deg, rgba(16, 185, 129, 0.2), rgba(6, 182, 212, 0.2))',
+                      border: '1px solid rgba(16, 185, 129, 0.45)',
+                      color: 'var(--accent-emerald)',
+                      fontSize: '0.8rem',
+                      fontWeight: '700',
+                      cursor: isUploadingMainImg ? 'wait' : 'pointer',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    <FolderOpen size={15} />
+                    <span>{isUploadingMainImg ? 'Uploading to Cloudinary...' : 'Upload from Folder'}</span>
+                    <input
+                      id="main-product-image-upload"
+                      type="file"
+                      accept="image/*"
+                      disabled={isUploadingMainImg}
+                      onChange={handleMainImageFileUpload}
+                      style={{ display: 'none' }}
+                    />
+                  </label>
+
+                  <div className="input-container" style={{ flex: 1, minWidth: '200px' }}>
+                    <Image size={16} className="input-icon" />
+                    <input
+                      type="text"
+                      className="form-input"
+                      placeholder="Cloudinary URL auto-fills here after upload (or paste URL)"
+                      value={newProduct.imageUrl}
+                      onChange={(e) => setNewProduct({ ...newProduct, imageUrl: e.target.value })}
+                    />
+                  </div>
                 </div>
 
-                {/* Helpful Photo Upload Guidance Box */}
-                <div style={{ marginTop: '0.65rem', padding: '0.65rem 0.85rem', background: 'rgba(99, 102, 241, 0.08)', border: '1px solid rgba(99, 102, 241, 0.2)', borderRadius: '8px', fontSize: '0.75rem', color: 'var(--text-secondary)', lineHeight: '1.4' }}>
-                  <strong style={{ color: 'var(--accent-cyan)', display: 'block', marginBottom: '3px' }}>📸 How to get an Image URL by uploading a photo:</strong>
-                  <ol style={{ margin: '0 0 0 1.1rem', padding: 0 }}>
-                    <li>Open a free instant image host: <a href="https://imgbb.com" target="_blank" rel="noreferrer" style={{ color: 'var(--accent-emerald)', fontWeight: 'bold' }}>ImgBB.com</a> or <a href="https://postimages.org" target="_blank" rel="noreferrer" style={{ color: 'var(--accent-emerald)', fontWeight: 'bold' }}>Postimages.org</a></li>
-                    <li>Upload your product photo from your phone or computer.</li>
-                    <li>Copy the <strong>"Direct Link"</strong> (ends with <code>.jpg</code> or <code>.png</code>) and paste it into the field above!</li>
-                  </ol>
-                </div>
+                {newProduct.imageUrl && (
+                  <div style={{ marginTop: '0.55rem', display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                    <img
+                      src={newProduct.imageUrl}
+                      alt="Main preview"
+                      style={{ width: '56px', height: '56px', objectFit: 'cover', borderRadius: '8px', border: '1px solid var(--glass-border)' }}
+                    />
+                    <span style={{ fontSize: '0.72rem', color: 'var(--accent-emerald)' }}>
+                      ✅ Main photo ready
+                    </span>
+                  </div>
+                )}
               </div>
 
-              {/* 4b. Extra Product Images */}
+              {/* 4b. Extra Product Images (Direct Multi-File Folder Upload via Cloudinary) */}
               <div className="form-group">
-                <label className="form-label">4b. Additional Product Images (Optional)</label>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.45rem', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <label className="form-label" style={{ marginBottom: 0 }}>4b. Additional Product Images (Optional)</label>
+                  <label
+                    htmlFor="extra-product-images-upload"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.4rem',
+                      padding: '0.35rem 0.75rem',
+                      borderRadius: '6px',
+                      background: 'rgba(99, 102, 241, 0.14)',
+                      border: '1px solid rgba(99, 102, 241, 0.35)',
+                      color: 'var(--accent-cyan)',
+                      fontSize: '0.75rem',
+                      fontWeight: '700',
+                      cursor: isUploadingExtraImgs ? 'wait' : 'pointer'
+                    }}
+                  >
+                    <Upload size={13} />
+                    <span>{isUploadingExtraImgs ? 'Uploading...' : 'Upload Extra Photos from Folder'}</span>
+                    <input
+                      id="extra-product-images-upload"
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      disabled={isUploadingExtraImgs}
+                      onChange={handleExtraImagesFileUpload}
+                      style={{ display: 'none' }}
+                    />
+                  </label>
+                </div>
                 <textarea
                   className="form-input"
                   style={{ paddingLeft: '1rem', minHeight: '70px', resize: 'vertical', fontFamily: 'inherit' }}
-                  placeholder={`Paste extra image URLs, one per line or comma-separated:\nhttps://example.com/photo2.jpg\nhttps://example.com/photo3.jpg`}
+                  placeholder={`Upload extra photos from your folder above, or paste URLs (one per line):\nhttps://res.cloudinary.com/.../photo2.jpg`}
                   value={newProduct.extraImageUrls}
                   onChange={(e) => setNewProduct({ ...newProduct, extraImageUrls: e.target.value })}
                 />
                 <div style={{ marginTop: '0.4rem', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                  All images will be embedded in the reply email sent to buyers.
+                  All uploaded images are hosted on Cloudinary and embedded in the reply email sent to buyers.
                 </div>
               </div>
 
