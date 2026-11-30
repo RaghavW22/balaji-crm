@@ -6,6 +6,7 @@
 
 export const DEFAULT_ALLOWED_SENDERS = [
   'buyershelpdesk@indiamart.com',
+  'buyershelp+enq@indiamart.com',
   '25128067@pvgcoet.ac.in'
 ];
 export const DEFAULT_TARGET_SENDER = 'buyershelpdesk@indiamart.com';
@@ -94,10 +95,11 @@ Mobile: +91-8805699001`;
  * Parse Buyer Inquiry Email
  * Verifies sender email address against authorized senders (buyershelpdesk@indiamart.com, 25128067@pvgcoet.ac.in)
  */
-export const parseIndiaMartEmail = (rawEmailContent, senderEmail = '', allowedSender = DEFAULT_ALLOWED_SENDERS) => {
+export const parseIndiaMartEmail = (rawEmailContent, senderEmail = '', allowedSender = DEFAULT_ALLOWED_SENDERS, subject = '') => {
   const content = (rawEmailContent || '').replace(/\r\n/g, '\n');
   const lowerContent = content.toLowerCase();
   const lowerSender = (senderEmail || '').toLowerCase();
+  const cleanSubject = (subject || '').trim();
 
   // Normalize allowed senders to array
   let sendersList = [];
@@ -110,20 +112,21 @@ export const parseIndiaMartEmail = (rawEmailContent, senderEmail = '', allowedSe
     sendersList = DEFAULT_ALLOWED_SENDERS.map(s => s.toLowerCase());
   }
 
-  // Ensure buyershelpdesk@indiamart.com & 25128067@pvgcoet.ac.in are recognized
-  if (!sendersList.includes('buyershelpdesk@indiamart.com')) {
-    sendersList.push('buyershelpdesk@indiamart.com');
-  }
-  if (!sendersList.includes('25128067@pvgcoet.ac.in')) {
-    sendersList.push('25128067@pvgcoet.ac.in');
+  // Ensure IndiaMART addresses & configured senders are recognized
+  for (const reqSender of ['buyershelpdesk@indiamart.com', 'buyershelp+enq@indiamart.com', '25128067@pvgcoet.ac.in']) {
+    if (!sendersList.includes(reqSender)) {
+      sendersList.push(reqSender);
+    }
   }
 
-  const isTargetSender = sendersList.some(s => lowerSender.includes(s) || lowerContent.includes(s));
+  const isIndiaMartDomain = lowerSender.includes('@indiamart.com') || lowerContent.includes('@indiamart.com');
+  const isEnquirySubject = /^(?:fwd:\s*|re:\s*)*enquiry for\b/i.test(cleanSubject) || /^\s*(?:subject\s*:\s*)?(?:fwd:\s*|re:\s*)*enquiry for\b/im.test(content);
+  const isTargetSender = isIndiaMartDomain || isEnquirySubject || sendersList.some(s => lowerSender.includes(s) || lowerContent.includes(s));
 
   if (!isTargetSender) {
     return {
       success: false,
-      error: `REJECTED: Email is not from an authorized IndiaMART sender (${sendersList.join(', ')}).`
+      error: `REJECTED: Email is not from an authorized IndiaMART sender (${sendersList.join(', ')}) or "Enquiry for" subject.`
     };
   }
 
@@ -132,6 +135,12 @@ export const parseIndiaMartEmail = (rawEmailContent, senderEmail = '', allowedSe
   const searchMatch = content.match(/while searching for\s+([\s\S]*?)(?:\.|\n\n|Below)/i);
   if (searchMatch) {
     rawSearchedProduct = searchMatch[1].replace(/[*_~`\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  if (!rawSearchedProduct && cleanSubject) {
+    const subjMatch = cleanSubject.match(/Enquiry for\s+(.*?)\s+(?:from|by)\b/i) || cleanSubject.match(/Enquiry for\s+(.*)$/i);
+    if (subjMatch) {
+      rawSearchedProduct = subjMatch[1].replace(/[*_~`\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+    }
   }
   if (!rawSearchedProduct) {
     const subjectMatch = content.match(/Enquiry for\s+(.*?)\s+(?:from|by)/i) || content.match(/Enquiry for\s+(.*?)(?:\.|\n|$)/i);

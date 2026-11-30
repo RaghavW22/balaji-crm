@@ -48,9 +48,10 @@ function withTimeout(promise, ms, timeoutMsg = 'Operation timed out') {
 const SELLER_EMAIL = (process.env.SELLER_EMAIL || process.env.VITE_SELLER_EMAIL || '').trim();
 const SELLER_APP_PASSWORD = (process.env.SELLER_APP_PASSWORD || process.env.SELLER_EMAIL_PASSWORD || process.env.VITE_SELLER_PASSWORD || '').trim();
 
-// Allowed Senders List (Includes both buyershelpdesk@indiamart.com and 25128067@pvgcoet.ac.in)
+// Allowed Senders List (Includes IndiaMART addresses and configured target senders)
 const DEFAULT_ALLOWED_SENDERS = [
   'buyershelpdesk@indiamart.com',
+  'buyershelp+enq@indiamart.com',
   '25128067@pvgcoet.ac.in'
 ];
 
@@ -264,22 +265,24 @@ async function displayAndProcessEmail(rawBody, senderRaw, subjectRaw, dateRaw, u
   console.log(rawBody ? rawBody.trim() : `${c.gray}(Empty message body)${c.reset}`);
   console.log(`${c.cyan}--------------------------------------------------------------------------------${c.reset}`);
 
-  // Check sender against allowed senders list
-  const isTargetMatch = ALLOWED_SENDERS.some(sender => 
+  // Check sender against allowed senders list, @indiamart.com domain, or "Enquiry for" subject
+  const isIndiaMartDomain = senderClean.toLowerCase().includes('@indiamart.com') || (rawBody || '').toLowerCase().includes('@indiamart.com');
+  const isEnquirySubject = /^(?:fwd:\s*|re:\s*)*enquiry for\b/i.test(subjectClean);
+  const isTargetMatch = isIndiaMartDomain || isEnquirySubject || ALLOWED_SENDERS.some(sender => 
     senderClean.toLowerCase().includes(sender) || 
     (rawBody || '').toLowerCase().includes(sender)
   );
 
   if (!isTargetMatch) {
-    console.log(`[${getTs()}] ${c.red}⏭️  FILTER VERDICT: SKIPPED (Email is not from ${ALLOWED_SENDERS.join(' or ')})${c.reset}`);
+    console.log(`[${getTs()}] ${c.red}⏭️  FILTER VERDICT: SKIPPED (Email is not from ${ALLOWED_SENDERS.join(' or ')}, @indiamart.com, or "Enquiry for" subject)${c.reset}`);
     console.log(`${c.magenta}================================================================================${c.reset}\n`);
     return false;
   }
 
-  console.log(`[${getTs()}] ${c.green}${c.bold}🎯 FILTER VERDICT: MATCH! Sender recognized (${senderClean}). Processing lead...${c.reset}`);
+  console.log(`[${getTs()}] ${c.green}${c.bold}🎯 FILTER VERDICT: MATCH! Enquiry email recognized (${senderClean}). Processing lead...${c.reset}`);
 
-  // Run parser
-  const parseResult = parseIndiaMartEmail(rawBody, senderClean, ALLOWED_SENDERS);
+  // Run parser (pass subjectClean so "Enquiry for <Product>" in subject is always extracted)
+  const parseResult = parseIndiaMartEmail(rawBody, senderClean, ALLOWED_SENDERS, subjectClean);
   if (!parseResult.success) {
     console.log(`[${getTs()}] ${c.red}❌ Parser Alert: ${parseResult.error}${c.reset}`);
     console.log(`${c.magenta}================================================================================${c.reset}\n`);
@@ -1151,16 +1154,28 @@ async function pollInbox() {
     };
 
     let allMessages = [];
+    // Search all @indiamart.com senders (covers buyershelpdesk@, buyershelp+enq@, etc.),
+    // any non-indiamart configured senders, and any email with subject "Enquiry for"
+    const imapSearchQueries = [
+      { label: '@indiamart.com', criteria: [['SINCE', sinceDateStr], ['HEADER', 'FROM', 'indiamart.com']] },
+      { label: 'Subject: Enquiry for', criteria: [['SINCE', sinceDateStr], ['HEADER', 'SUBJECT', 'Enquiry for']] }
+    ];
     for (const sender of ALLOWED_SENDERS) {
+      if (!sender.includes('indiamart.com')) {
+        imapSearchQueries.push({ label: sender, criteria: [['SINCE', sinceDateStr], ['HEADER', 'FROM', sender]] });
+      }
+    }
+
+    for (const q of imapSearchQueries) {
       try {
         const msgs = await withTimeout(
-          connection.search([['SINCE', sinceDateStr], ['HEADER', 'FROM', sender]], fetchOptions),
+          connection.search(q.criteria, fetchOptions),
           30000,
-          `Search for ${sender} timed out (30s)`
+          `Search for ${q.label} timed out (30s)`
         );
         allMessages = allMessages.concat(msgs);
       } catch (err) {
-        console.warn(`Search for ${sender} notice:`, err.message);
+        console.warn(`Search for ${q.label} notice:`, err.message);
       }
     }
 
@@ -1227,7 +1242,10 @@ async function pollInbox() {
 
           const fromAddress = parsed.from?.text || parsed.from?.value?.[0]?.address || TARGET_SENDER;
           const subject = parsed.subject || '(No Subject)';
-          const body = parsed.text || rawContent;
+          const htmlAsText = parsed.html
+            ? String(parsed.html).replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, '\n').replace(/&nbsp;/gi, ' ').replace(/\n{3,}/g, '\n\n')
+            : '';
+          const body = parsed.text || htmlAsText || rawContent;
           const date = parsed.date || new Date();
 
           console.log(`\n[${getTs()}] Displaying email [${i + 1}/${newMessages.length}] (UID: ${uid || 'N/A'}) in terminal...`);
