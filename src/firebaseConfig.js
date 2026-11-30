@@ -556,6 +556,78 @@ export const subscribeLeadsFromFirestore = (userId, callback) => {
 };
 
 /**
+ * Build a deterministic Firestore document ID for a sent reply so syncing across
+ * multiple users or page reloads never creates duplicate sent reply entries.
+ */
+const buildSentReplyDocId = (replyData) => {
+  if (replyData?.id) return String(replyData.id).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const raw = `${replyData?.sentAt || ''}_${replyData?.to || ''}_${replyData?.productName || ''}`;
+  return `reply_${raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120)}`;
+};
+
+/**
+ * Save/Upsert a Sent Auto-Reply record to the shared Firestore Database
+ */
+export const saveSentReplyToFirestore = async (userId, replyData) => {
+  try {
+    const wsId = resolveWorkspaceId(userId);
+    const docId = buildSentReplyDocId(replyData);
+    const replyRef = doc(db, "users", wsId, "sent_replies", docId);
+    await setDoc(replyRef, {
+      ...replyData,
+      sentAt: replyData.sentAt || new Date().toISOString()
+    }, { merge: true });
+    return { success: true, id: docId };
+  } catch (error) {
+    console.warn("Firestore sent reply save warning:", error.message);
+    return { success: false, error: error.message };
+  }
+};
+
+/**
+ * Fetch all Sent Auto-Replies from the shared Firestore Database
+ */
+export const fetchSentRepliesFromFirestore = async (userId) => {
+  try {
+    const wsId = resolveWorkspaceId(userId);
+    const repliesRef = collection(db, "users", wsId, "sent_replies");
+    const q = query(repliesRef, orderBy("sentAt", "desc"));
+    const querySnapshot = await getDocs(q);
+    const replies = [];
+    querySnapshot.forEach((docSnap) => {
+      replies.push({ id: docSnap.id, ...docSnap.data() });
+    });
+    return { success: true, replies };
+  } catch (error) {
+    console.warn("Firestore sent replies fetch warning:", error.message);
+    return { success: false, error: error.message, replies: [] };
+  }
+};
+
+/**
+ * Subscribe in real-time to Sent Auto-Replies updates in Firestore Database
+ */
+export const subscribeSentRepliesFromFirestore = (userId, callback) => {
+  try {
+    const wsId = resolveWorkspaceId(userId);
+    const repliesRef = collection(db, "users", wsId, "sent_replies");
+    const q = query(repliesRef, orderBy("sentAt", "desc"));
+    return onSnapshot(q, (snapshot) => {
+      const replies = [];
+      snapshot.forEach((docSnap) => {
+        replies.push({ id: docSnap.id, ...docSnap.data() });
+      });
+      callback(replies);
+    }, (error) => {
+      console.warn("Real-time sent replies subscription notice:", error.message);
+    });
+  } catch (error) {
+    console.warn("Could not attach real-time sent replies listener:", error.message);
+    return () => {};
+  }
+};
+
+/**
  * Clear All Sent Replies from Firestore Database for User
  */
 export const clearAllSentRepliesFromFirestore = async (userId) => {

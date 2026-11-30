@@ -54,6 +54,9 @@ import {
   deleteProductFromFirestore,
   subscribeProductsFromFirestore,
   subscribeLeadsFromFirestore,
+  saveSentReplyToFirestore,
+  fetchSentRepliesFromFirestore,
+  subscribeSentRepliesFromFirestore,
   clearAllSentRepliesFromFirestore,
   deleteSentReplyFromFirestore
 } from '../firebaseConfig';
@@ -300,17 +303,34 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
         setProducts([]);
       }
 
-      // 4. Fetch Sent Reply Emails log from backend
+      // 4. Fetch Sent Reply Emails from shared Firestore + Backend Cache (and persist backend replies to Firestore)
+      let combinedReplies = [];
+      const fsRepliesRes = await fetchSentRepliesFromFirestore(user.uid);
+      if (fsRepliesRes.success && Array.isArray(fsRepliesRes.replies)) {
+        combinedReplies = [...fsRepliesRes.replies];
+      }
       try {
         const repliesRes = await fetch(`${getBackendApiUrl()}/api/sent-replies`);
         if (repliesRes.ok) {
           const repliesData = await repliesRes.json();
-          setSentReplies(repliesData.replies || []);
+          const backendReplies = Array.isArray(repliesData.replies) ? repliesData.replies : [];
+          for (const br of backendReplies) {
+            const existsInFs = combinedReplies.some(fr =>
+              fr.sentAt === br.sentAt && fr.to === br.to && fr.productName === br.productName
+            );
+            if (!existsInFs) {
+              combinedReplies.unshift(br);
+              saveSentReplyToFirestore(user.uid, br).catch(() => {});
+            }
+          }
         }
       } catch (_) { /* backend may be starting */ }
+      combinedReplies.sort((a, b) => new Date(b.sentAt || 0).getTime() - new Date(a.sentAt || 0).getTime());
+      setSentReplies(combinedReplies);
     } else {
       setInquiries([]);
       setProducts([]);
+      setSentReplies([]);
     }
 
     setIsLoading(false);
@@ -320,9 +340,10 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
   useEffect(() => {
     loadDashboardData();
 
-    // Real-time listener for Product Catalog changes across all users
+    // Real-time listeners for Product Catalog, Leads, and Sent Replies across all users
     let unsubProducts = () => {};
     let unsubLeads = () => {};
+    let unsubReplies = () => {};
 
     if (user && user.uid) {
       unsubProducts = subscribeProductsFromFirestore(user.uid, (liveProducts) => {
@@ -365,6 +386,24 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
           });
         }
       });
+
+      unsubReplies = subscribeSentRepliesFromFirestore(user.uid, (liveReplies) => {
+        if (Array.isArray(liveReplies)) {
+          setSentReplies(prev => {
+            const seen = new Set();
+            const merged = [];
+            for (const r of [...liveReplies, ...prev]) {
+              const key = `${r.sentAt || ''}|${r.to || ''}|${r.productName || ''}`.toLowerCase();
+              if (!seen.has(key)) {
+                seen.add(key);
+                merged.push(r);
+              }
+            }
+            merged.sort((a, b) => new Date(b.sentAt || 0).getTime() - new Date(a.sentAt || 0).getTime());
+            return merged;
+          });
+        }
+      });
     }
 
     // Set up automated email lead polling loop (runs every 60 seconds / 1 minute)
@@ -376,6 +415,7 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
       clearInterval(intervalId);
       unsubProducts();
       unsubLeads();
+      unsubReplies();
     };
   }, [isSettingsOpen, user]);
 
