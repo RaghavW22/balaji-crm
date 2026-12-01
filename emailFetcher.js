@@ -272,9 +272,8 @@ async function extractEnquiryWithGemini(rawBody, senderClean, subjectClean, uid 
     .slice(0, 2800);
 
   const prompt = `Extract the B2B buyer product enquiry from this email into strict JSON.
-Return ONLY a JSON object with these exact keys:
+This email is a valid product enquiry. Return ONLY a JSON object with these exact keys:
 {
-  "isValidProductEnquiry": boolean,
   "buyerName": string,
   "buyerCompany": string,
   "buyerEmail": string,
@@ -292,9 +291,8 @@ Return ONLY a JSON object with these exact keys:
   "enquiredProductsList": string[]
 }
 Rules:
-- Set isValidProductEnquiry=false ONLY if this is spam/newsletter/OTP with NO product enquiry.
 - Extract buyerName and buyerPhone accurately (often right after "Regards," or in Buyer Details).
-- Extract the exact productName (strip any price/unit like "- Rs 815 / Litre" from productName).
+- Extract the exact productName (from body or from the Subject like "Enquiry for <productName> from ..."; strip any price/unit like "- Rs 815 / Litre").
 - Leave unknown string fields as "".
 
 From: ${senderClean}
@@ -336,13 +334,18 @@ ${compactBody}`;
       if (!rawText) continue;
 
       const parsedJson = JSON.parse(rawText);
-      if (parsedJson.isValidProductEnquiry === false) {
-        return { success: false, rejected: true, error: 'Gemini determined email is not a valid product enquiry.' };
-      }
 
-      const cleanProd = (parsedJson.productName || '').trim();
+      let cleanProd = (parsedJson.productName || '').trim();
+      if (!cleanProd && subjectClean) {
+        const subjMatch = subjectClean.match(/Enquiry\s+(?:for|regarding|about)?\s*(.*?)\s+(?:from|by)\b/i) ||
+                          subjectClean.match(/Enquiry\s+(?:for|regarding|about)?\s*(.*)$/i);
+        if (subjMatch && subjMatch[1]) {
+          cleanProd = cleanProductName(subjMatch[1].trim()) || subjMatch[1].trim();
+        }
+      }
       if (!cleanProd) {
-        return { success: false, rejected: true, error: 'Gemini found no product name in enquiry email.' };
+        // Let fallback local parser handle it if Gemini couldn't find a product name
+        continue;
       }
 
       const enqList = Array.isArray(parsedJson.enquiredProductsList) && parsedJson.enquiredProductsList.length > 0
@@ -465,10 +468,6 @@ async function displayAndProcessEmail(rawBody, senderRaw, subjectRaw, dateRaw, u
   let parseResult = await extractEnquiryWithGemini(rawBody, senderClean, subjectClean, uid);
   if (parseResult.success) {
     console.log(`[${getTs()}] ${c.green}🤖 Extracted enquiry data via ${parseResult.source}${c.reset}`);
-  } else if (parseResult.rejected) {
-    console.log(`[${getTs()}] ${c.red}❌ Gemini Filter: ${parseResult.error}${c.reset}`);
-    console.log(`${c.magenta}================================================================================${c.reset}\n`);
-    return false;
   } else {
     // Fallback Approach: Local Regex Parser (only used if Gemini is unavailable or fails)
     console.log(`[${getTs()}] ${c.yellow}↩️  Using fallback local parser (${parseResult.error})${c.reset}`);
