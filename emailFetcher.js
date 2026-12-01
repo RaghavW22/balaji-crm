@@ -256,6 +256,64 @@ function updateRecentEmailsCache(newEntries = []) {
 }
 
 // ----------------------------------------------------------------------
+// 🧹 Complete Email Body Extractor & Noise Cleaner (Plain + HTML)
+// ----------------------------------------------------------------------
+function htmlToCleanText(html) {
+  if (!html) return '';
+  return String(html)
+    .replace(/<head[\s\S]*?<\/head>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(?:br|\/p|\/div|\/tr|\/li|\/h[1-6])\b[^>]*>/gi, '\n')
+    .replace(/<(?:td|th)\b[^>]*>/gi, ' ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#8377;|&rsquo;/gi, '₹')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function extractFullEmailBody(parsed, rawFallback = '') {
+  const plainText = (parsed?.text || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+  const htmlText = htmlToCleanText(parsed?.html);
+
+  // Many IndiaMART / B2B emails put only "Dear User" in text/plain and the full enquiry in text/html.
+  // Always pick the richer/longer body so the complete email is never truncated to "Dear User".
+  if (htmlText && (plainText.length < 150 || htmlText.length > plainText.length * 1.25)) {
+    return htmlText;
+  }
+  return plainText || htmlText || String(rawFallback || '').trim();
+}
+
+function cleanEmailNoiseForAI(rawBody) {
+  let text = (rawBody || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\[image(?::[^\]]*)?\]/gi, '')
+    .replace(/https?:\/\/\S{40,}/g, '')
+    .replace(/mailto:\S+/gi, (m) => m.replace(/^mailto:/i, ''))
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  // Remove common IndiaMART / email footer boilerplate while preserving Regards + contact details
+  text = text
+    .replace(/(?:^|\n)\s*(?:Download IndiaMART App|Get IndiaMART App|Please do not reply to this (?:automated )?email|This is an automated (?:email|message)|To unsubscribe|Click here to unsubscribe|Copyright\s*©)[\s\S]*$/i, '')
+    .trim();
+
+  return text.slice(0, 6000);
+}
+
+// ----------------------------------------------------------------------
 // 🤖 Primary AI Email Extractor (Gemini 3.5 Flash-Lite -> JSON)
 // ----------------------------------------------------------------------
 async function extractEnquiryWithGemini(rawBody, senderClean, subjectClean, uid = null) {
@@ -263,13 +321,8 @@ async function extractEnquiryWithGemini(rawBody, senderClean, subjectClean, uid 
     return { success: false, fallbackNeeded: true, error: 'GEMINI_API_KEY not configured' };
   }
 
-  // Compress body to save tokens: remove long URLs, extra whitespace, cap at 2800 chars
-  const compactBody = (rawBody || '')
-    .replace(/https?:\/\/\S{60,}/g, '[link]')
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .slice(0, 2800);
+  // Clean useless tracking links/boilerplate while keeping the complete enquiry + Regards section
+  const compactBody = cleanEmailNoiseForAI(rawBody);
 
   const prompt = `Extract the B2B buyer product enquiry from this email into strict JSON.
 This email is a valid product enquiry. Return ONLY a JSON object with these exact keys:
@@ -1454,10 +1507,7 @@ async function _runPollInbox() {
 
           const fromAddress = parsed.from?.text || parsed.from?.value?.[0]?.address || TARGET_SENDER;
           const subject = parsed.subject || '(No Subject)';
-          const htmlAsText = parsed.html
-            ? String(parsed.html).replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, '\n').replace(/&nbsp;/gi, ' ').replace(/\n{3,}/g, '\n\n')
-            : '';
-          const body = parsed.text || htmlAsText || rawContent;
+          const body = extractFullEmailBody(parsed, rawContent);
           const date = parsed.date || new Date();
 
           console.log(`\n[${getTs()}] Displaying email [${i + 1}/${newMessages.length}] (UID: ${uid || 'N/A'}) in terminal...`);
@@ -1514,10 +1564,7 @@ async function _runPollInbox() {
               const rawPart = fm.parts?.find(p => p.which === '');
               if (fUid && rawPart?.body) {
                 const parsedFull = await simpleParser(rawPart.body);
-                const htmlText = parsedFull.html
-                  ? String(parsedFull.html).replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, '\n').replace(/&nbsp;/gi, ' ').replace(/\n{3,}/g, '\n\n').trim()
-                  : '';
-                const cleanBody = (parsedFull.text || htmlText || '').trim();
+                const cleanBody = extractFullEmailBody(parsedFull, '');
                 fetchedBodiesByUid.set(fUid, cleanBody);
               }
             }
