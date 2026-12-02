@@ -693,18 +693,6 @@ async function matchEnquiredProductsToCatalog(enquiredList = [], fallbackProduct
         ['adblue', 'diesel exhaust fluid'],
         ['adblue', 'def']
       ];
-      for (const [shortForm, longForm] of ACRONYM_PAIRS) {
-        if (enqCleanNorm === shortForm || enqCleanNorm.includes(shortForm)) {
-          if (prodCleanNorm.includes(stripForComparison(longForm))) {
-            score += 90;
-          }
-        }
-        if (enqCleanNorm.includes(stripForComparison(longForm))) {
-          if (prodCleanNorm.includes(shortForm) || haystackCleanNorm.includes(shortForm)) {
-            score += 90;
-          }
-        }
-      }
 
       // Helper: stem word (e.g. "electrodes" -> "electrode", "paints" -> "paint")
       const stemWord = w => (w || '').toLowerCase().replace(/s$/i, '').replace(/es$/i, '').replace(/ing$/i, '');
