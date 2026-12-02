@@ -1340,8 +1340,11 @@ async function getSmtpTransporters() {
   return { primary, fallback, primaryHost };
 }
 
+// Synchronous in-memory lock to guarantee we never send duplicate replies to the same person
+const sentReplyLocks = new Set();
+
 // ----------------------------------------------------------------------
-// 📨 Auto Email Reply — one separate email per matched catalog product
+// 📨 Auto Email Reply — strictly ONE reply per enquiry & never twice to same person
 // ----------------------------------------------------------------------
 async function sendAutoReplyEmail(toEmail, lead, originalSubject) {
   if (!SELLER_EMAIL || !SELLER_APP_PASSWORD) {
@@ -1349,8 +1352,7 @@ async function sendAutoReplyEmail(toEmail, lead, originalSubject) {
     return;
   }
 
-  const { primary: transporter, fallback: fallbackTransporter, primaryHost } = await getSmtpTransporters();
-  console.log(`${c.cyan}🔌 Outbound SMTP configured via pure IPv4 (${primaryHost}:${SMTP_PORT || 465})...${c.reset}`);
+  const cleanTo = (String(toEmail).match(/[\w.+-]+@[\w-]+\.[\w.]+/)?.[0] || String(toEmail)).toLowerCase().trim();
 
   const buyerName    = lead.buyer?.name || 'Valued Customer';
   const enquiredList = lead.enquiredProductsList || [];
@@ -1369,12 +1371,49 @@ async function sendAutoReplyEmail(toEmail, lead, originalSubject) {
     return;
   }
 
-  console.log(`${c.green}📬 Sending ${matches.length} separate product email(s) to ${toEmail}...${c.reset}`);
+  // Strictly send ONLY ONE reply per enquiry (the best matching catalog product)
+  const { catalogProduct: prod, enquiredItem } = matches[0];
+  const lockKey = `${cleanTo}|${(prod.name || '').toLowerCase().trim()}`;
+  const uidKey = lead.emailUid ? `${cleanTo}|uid:${lead.emailUid}` : null;
+
+  // Check in-memory lock
+  if (sentReplyLocks.has(lockKey) || (uidKey && sentReplyLocks.has(uidKey))) {
+    console.log(`${c.yellow}⏭️  Auto-reply already sent to ${cleanTo} for "${prod.name}". Skipping duplicate reply.${c.reset}`);
+    return;
+  }
+
+  // Check persisted sent_replies_cache.json
+  if (fs.existsSync(SENT_REPLIES_FILE)) {
+    try {
+      const prevReplies = JSON.parse(fs.readFileSync(SENT_REPLIES_FILE, 'utf8') || '[]');
+      const alreadySent = prevReplies.some(r => {
+        const rTo = (String(r.to || '').match(/[\w.+-]+@[\w-]+\.[\w.]+/)?.[0] || String(r.to || '')).toLowerCase().trim();
+        const samePerson = rTo === cleanTo;
+        const sameProduct = (r.productName || '').toLowerCase().trim() === (prod.name || '').toLowerCase().trim();
+        const sameUid = lead.emailUid && r.emailUid && String(r.emailUid) === String(lead.emailUid);
+        return samePerson && (sameProduct || sameUid);
+      });
+      if (alreadySent) {
+        sentReplyLocks.add(lockKey);
+        if (uidKey) sentReplyLocks.add(uidKey);
+        console.log(`${c.yellow}⏭️  Auto-reply already sent previously to ${cleanTo} for "${prod.name}". Skipping duplicate reply.${c.reset}`);
+        return;
+      }
+    } catch (_) {}
+  }
+
+  // Lock synchronously BEFORE sending so concurrent runs can never double-send
+  sentReplyLocks.add(lockKey);
+  if (uidKey) sentReplyLocks.add(uidKey);
+
+  const { primary: transporter, fallback: fallbackTransporter, primaryHost } = await getSmtpTransporters();
+  console.log(`${c.cyan}🔌 Outbound SMTP configured via pure IPv4 (${primaryHost}:${SMTP_PORT || 465})...${c.reset}`);
+  console.log(`${c.green}📬 Sending 1 product reply email to ${toEmail} for "${prod.name}"...${c.reset}`);
 
   let sentCount = 0;
   let totalImages = 0;
 
-  for (const { catalogProduct: prod, enquiredItem } of matches) {
+  for (const { catalogProduct: prod, enquiredItem } of [matches[0]]) {
     // Collect all image URLs for this product (primary + extraImageUrls)
     const extraUrls = Array.isArray(prod.extraImageUrls)
       ? prod.extraImageUrls.filter(u => u && u.startsWith('http'))
@@ -1433,6 +1472,7 @@ async function sendAutoReplyEmail(toEmail, lead, originalSubject) {
       saveSentReplyToCache({
         sentAt: new Date().toISOString(),
         to: toEmail,
+        emailUid: lead.emailUid || null,
         subject: `${prod.name} — Balaji Enterprises`,
         buyerName,
         productName: prod.name,
