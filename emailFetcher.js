@@ -1997,6 +1997,47 @@ const apiServer = http.createServer((req, res) => {
     return;
   }
 
+  // ── POST /api/sync-sent-replies — frontend seeds backend cache from Firestore on boot/load ──
+  if (req.url === '/api/sync-sent-replies' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => { body += chunk.toString(); });
+    req.on('end', () => {
+      try {
+        const payload = JSON.parse(body || '{}');
+        const incoming = Array.isArray(payload.replies) ? payload.replies : [];
+        let existing = [];
+        if (fs.existsSync(SENT_REPLIES_FILE)) {
+          try { existing = JSON.parse(fs.readFileSync(SENT_REPLIES_FILE, 'utf8') || '[]'); } catch (_) {}
+        }
+        const mergedMap = new Map();
+        for (const r of [...existing, ...incoming]) {
+          const cleanTo = (String(r.to || '').match(/[\w.+-]+@[\w-]+\.[\w.]+/)?.[0] || String(r.to || '')).toLowerCase().trim();
+          const prodNorm = (r.productName || '').toLowerCase().trim();
+          const key = `${r.sentAt || ''}|${cleanTo}|${prodNorm}`;
+          if (!mergedMap.has(key)) {
+            mergedMap.set(key, r);
+          }
+          if (cleanTo && prodNorm) {
+            sentReplyLocks.add(`${cleanTo}|${prodNorm}`);
+          }
+          if (cleanTo && r.emailUid) {
+            sentReplyLocks.add(`${cleanTo}|uid:${r.emailUid}`);
+          }
+        }
+        const merged = Array.from(mergedMap.values())
+          .sort((a, b) => new Date(b.sentAt || 0).getTime() - new Date(a.sentAt || 0).getTime())
+          .slice(0, 200);
+        fs.writeFileSync(SENT_REPLIES_FILE, JSON.stringify(merged, null, 2));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, count: merged.length }));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: err.message }));
+      }
+    });
+    return;
+  }
+
   // ── POST /api/clear-sent-replies — clear all sent replies log ──
   if (req.url === '/api/clear-sent-replies' && req.method === 'POST') {
     try {

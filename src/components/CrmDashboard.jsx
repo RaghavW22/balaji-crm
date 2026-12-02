@@ -222,6 +222,15 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
 
     combinedReplies.sort((a, b) => new Date(b.sentAt || 0).getTime() - new Date(a.sentAt || 0).getTime());
     setSentReplies(combinedReplies);
+
+    // Seed backend sent_replies_cache.json from Firestore so Render never forgets already-sent replies after restarts
+    if (combinedReplies.length > 0) {
+      fetch(`${getBackendApiUrl()}/api/sync-sent-replies`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ replies: combinedReplies })
+      }).catch(() => {});
+    }
   };
 
   // Load Dashboard Data (Inquiries, Settings, Products)
