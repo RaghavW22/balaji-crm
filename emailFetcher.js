@@ -614,6 +614,108 @@ async function displayAndProcessEmail(rawBody, senderRaw, subjectRaw, dateRaw, u
 }
 
 // ----------------------------------------------------------------------
+// 🤖 Semantic Catalog Matcher (Gemini AI Primary -> Local Scorer Fallback)
+// ----------------------------------------------------------------------
+async function matchCatalogWithGemini(enquiredList = [], allProducts = [], fallbackProductName = '') {
+  if (!GEMINI_API_KEY || allProducts.length === 0 || enquiredList.length === 0) {
+    return null; // Signals caller to use local fallback
+  }
+
+  const compactCatalog = allProducts.map(p => ({
+    id: p.id,
+    name: p.name,
+    group: p.group || '',
+    specs: (p.specs || '').slice(0, 120)
+  }));
+
+  const cleanedEnquiries = enquiredList.map(item => {
+    const cleaned = cleanProductName(item);
+    return cleaned || (fallbackProductName ? cleanProductName(fallbackProductName) : item) || item;
+  }).filter(Boolean);
+
+  if (cleanedEnquiries.length === 0) return [];
+
+  const prompt = `You are a B2B industrial product catalog matcher.
+Match each buyer's enquired product against the Seller Catalog below.
+
+Rules:
+1. Match even if the brand name is different, omitted, or added (e.g., "Diesel Exhaust Fluid" or "AdBlue" matches "Tata Genuine DEF (Diesel Exhaust Fluid)"; "Electrode" or "Welding Rod" matches "D&H Secheron Hardfacing Electrode").
+2. Match based on product type, synonyms, abbreviations, and technical equivalence.
+3. If NO product in the Seller Catalog genuinely matches the enquired item (for example, buyer asks for an unrelated product not in catalog), you MUST set "matchedProductId" to null so no wrong reply is sent.
+
+Return ONLY strict JSON:
+{
+  "matches": [
+    {
+      "enquiredItem": string,
+      "matchedProductId": string | null,
+      "reason": string
+    }
+  ]
+}
+
+Enquired Products:
+${JSON.stringify(cleanedEnquiries)}
+
+Seller Catalog:
+${JSON.stringify(compactCatalog)}`;
+
+  const modelsToTry = [GEMINI_PRIMARY_MODEL, 'gemini-3.5-flash'].filter((v, i, a) => v && a.indexOf(v) === i);
+
+  for (const model of modelsToTry) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              temperature: 0
+            }
+          })
+        }
+      );
+      clearTimeout(timeoutId);
+
+      if (!res.ok) continue;
+      const apiData = await res.json().catch(() => ({}));
+      const rawText = apiData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      if (!rawText) continue;
+
+      const parsed = JSON.parse(rawText);
+      const matchRows = Array.isArray(parsed?.matches) ? parsed.matches : [];
+      const results = [];
+      const seenIds = new Set();
+
+      for (const row of matchRows) {
+        if (!row?.matchedProductId) {
+          console.log(`${c.yellow}✘ AI Matcher: No catalog match for "${row?.enquiredItem || 'item'}" (${row?.reason || 'not in catalog'})${c.reset}`);
+          continue;
+        }
+        const foundProd = allProducts.find(p => String(p.id) === String(row.matchedProductId));
+        if (foundProd && !seenIds.has(foundProd.id)) {
+          seenIds.add(foundProd.id);
+          results.push({ catalogProduct: foundProd, enquiredItem: row.enquiredItem || foundProd.name });
+          console.log(`${c.green}🤖 AI Matched "${row.enquiredItem}" → "${foundProd.name}" (${row.reason || 'semantic match'})${c.reset}`);
+        }
+      }
+
+      return results;
+    } catch (err) {
+      console.log(`${c.yellow}⚠️  AI Catalog Matcher (${model}) notice: ${err.message}${c.reset}`);
+    }
+  }
+
+  return null; // Fallback to local scorer
+}
+
+// ----------------------------------------------------------------------
 // 🖼️  Catalog Matcher — matches buyer's enquired products against catalog
 // ----------------------------------------------------------------------
 async function matchEnquiredProductsToCatalog(enquiredList = [], fallbackProductName = '') {
@@ -636,6 +738,15 @@ async function matchEnquiredProductsToCatalog(enquiredList = [], fallbackProduct
       console.log(`${c.yellow}⚠️  Catalog is empty — sync products from the dashboard first.${c.reset}`);
       return [];
     }
+
+    // Primary: Semantic AI Matching via Gemini (handles brand differences, synonyms, acronyms)
+    const aiMatches = await matchCatalogWithGemini(enquiredList, allProducts, fallbackProductName);
+    if (aiMatches !== null) {
+      console.log(`${c.cyan}📦 AI Matcher: ${aiMatches.length}/${enquiredList.length} enquired products matched in catalog.${c.reset}`);
+      return aiMatches;
+    }
+
+    console.log(`${c.yellow}↩️  AI Matcher unavailable; using local token/acronym matcher fallback...${c.reset}`);
 
     const normalize = str => (str || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').trim();
 
