@@ -1546,12 +1546,12 @@ async function _runPollInbox() {
 
     await withTimeout(connection.openBox('INBOX'), 15000, 'IMAP openBox timed out (15s)');
     console.log(`[${getTs()}] 🟢 ${c.bold}${c.green}AUTHENTICATED & CONNECTED TO GMAIL!${c.reset}`);
-    // Calculate 1 week ago date for IMAP SINCE filter
-    const oneWeekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    // Calculate 24 hours ago date for IMAP SINCE filter
+    const last24Hours = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-    const sinceDateStr = `${oneWeekAgo.getDate()}-${months[oneWeekAgo.getMonth()]}-${oneWeekAgo.getFullYear()}`;
+    const sinceDateStr = `${last24Hours.getDate()}-${months[last24Hours.getMonth()]}-${last24Hours.getFullYear()}`;
 
-    console.log(`[${getTs()}] 🔍 Scanning inbox for emails in the last 1 week (since ${sinceDateStr}) from: ${c.bold}${c.cyan}${ALLOWED_SENDERS.join(', ')}${c.reset}...`);
+    console.log(`[${getTs()}] 🔍 Scanning inbox for emails in the last 24 hours (since ${sinceDateStr}) from: ${c.bold}${c.cyan}${ALLOWED_SENDERS.join(', ')}${c.reset}...`);
 
     const fetchOptions = {
       bodies: ['HEADER', 'TEXT', ''],
@@ -1559,7 +1559,7 @@ async function _runPollInbox() {
     };
 
     let allMessages = [];
-    // Strictly fetch emails whose subject starts with / contains "Enquiry" in the last 1 week
+    // Strictly fetch emails whose subject starts with / contains "Enquiry" in the last 24 hours
     const imapSearchQueries = [
       { label: 'Subject: Enquiry', criteria: [['SINCE', sinceDateStr], ['HEADER', 'SUBJECT', 'Enquiry']] }
     ];
@@ -1596,17 +1596,17 @@ async function _runPollInbox() {
     }
 
     if (messages.length === 0) {
-      console.log(`[${getTs()}] 📭 0 emails found in the last 1 week from ${c.green}${ALLOWED_SENDERS.join(', ')}${c.reset}. (Listening live every ${POLL_INTERVAL_SECONDS}s)`);
+      console.log(`[${getTs()}] 📭 0 emails found in the last 24 hours from ${c.green}${ALLOWED_SENDERS.join(', ')}${c.reset}. (Listening live every ${POLL_INTERVAL_SECONDS}s)`);
     } else {
-      // Filter out messages that haven't been processed yet, strictly ensuring date is within last 7 days
-      const oneWeekAgoMs = oneWeekAgo.getTime();
+      // Filter out messages that haven't been processed yet, strictly ensuring date is within last 24 hours
+      const last24HoursMs = last24Hours.getTime();
       const unprocessedMessages = messages.filter(item => {
         const uid = item.attributes?.uid;
         if (processedUids.has(uid)) return false;
         // Verify internal date or attributes date if available
         if (item.attributes?.date) {
           const itemDate = new Date(item.attributes.date).getTime();
-          if (itemDate < oneWeekAgoMs) return false;
+          if (itemDate < last24HoursMs) return false;
         }
         return true;
       });
@@ -1620,9 +1620,9 @@ async function _runPollInbox() {
       const newMessages = unprocessedMessages;
 
       if (newMessages.length === 0) {
-        console.log(`[${getTs()}] 📭 All ${messages.length} email(s) in the last 1 week from ${c.green}${TARGET_SENDER}${c.reset} are already processed and up to date.`);
+        console.log(`[${getTs()}] 📭 All ${messages.length} email(s) in the last 24 hours from ${c.green}${TARGET_SENDER}${c.reset} are already processed and up to date.`);
       } else {
-        console.log(`[${getTs()}] ${c.magenta}${c.bold}📬 Found ${newMessages.length} email(s) in the last 1 week from ${TARGET_SENDER}! Processing into CRM:${c.reset}`);
+        console.log(`[${getTs()}] ${c.magenta}${c.bold}📬 Found ${newMessages.length} email(s) in the last 24 hours from ${TARGET_SENDER}! Processing into CRM:${c.reset}`);
 
         for (let i = 0; i < newMessages.length; i++) {
           const item = newMessages[i];
@@ -1642,6 +1642,11 @@ async function _runPollInbox() {
           const subject = parsed.subject || '(No Subject)';
           const body = extractFullEmailBody(parsed, rawContent);
           const date = parsed.date || new Date();
+
+          if (parsed.date && new Date(parsed.date).getTime() < last24HoursMs) {
+            console.log(`[${getTs()}] ⏭️  SKIPPED: Email (UID: ${uid || 'N/A'}) is older than 24 hours (${new Date(parsed.date).toLocaleString()}).`);
+            continue;
+          }
 
           console.log(`\n[${getTs()}] Displaying email [${i + 1}/${newMessages.length}] (UID: ${uid || 'N/A'}) in terminal...`);
           await displayAndProcessEmail(body, fromAddress, subject, date, uid);

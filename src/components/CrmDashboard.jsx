@@ -558,6 +558,8 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
               text: `📭 No new unread inquiry emails. Inbox is up to date.`
             });
           }
+          // Persist any newly sent auto-replies into Firestore immediately
+          refreshSentReplies().catch(() => {});
           setIsFetchingEmail(false);
           return;
         }
