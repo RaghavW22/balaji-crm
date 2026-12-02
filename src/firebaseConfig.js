@@ -573,10 +573,14 @@ export const saveSentReplyToFirestore = async (userId, replyData) => {
     const wsId = resolveWorkspaceId(userId);
     const docId = buildSentReplyDocId(replyData);
     const replyRef = doc(db, "users", wsId, "sent_replies", docId);
-    await setDoc(replyRef, {
-      ...replyData,
-      sentAt: replyData.sentAt || new Date().toISOString()
-    }, { merge: true });
+    // Strip any undefined values because Firestore setDoc rejects undefined fields
+    const cleanPayload = Object.fromEntries(
+      Object.entries({
+        ...replyData,
+        sentAt: replyData.sentAt || new Date().toISOString()
+      }).filter(([, v]) => v !== undefined)
+    );
+    await setDoc(replyRef, cleanPayload, { merge: true });
     return { success: true, id: docId };
   } catch (error) {
     console.warn("Firestore sent reply save warning:", error.message);
@@ -591,12 +595,12 @@ export const fetchSentRepliesFromFirestore = async (userId) => {
   try {
     const wsId = resolveWorkspaceId(userId);
     const repliesRef = collection(db, "users", wsId, "sent_replies");
-    const q = query(repliesRef, orderBy("sentAt", "desc"));
-    const querySnapshot = await getDocs(q);
+    const querySnapshot = await getDocs(repliesRef);
     const replies = [];
     querySnapshot.forEach((docSnap) => {
       replies.push({ id: docSnap.id, ...docSnap.data() });
     });
+    replies.sort((a, b) => new Date(b.sentAt || 0).getTime() - new Date(a.sentAt || 0).getTime());
     return { success: true, replies };
   } catch (error) {
     console.warn("Firestore sent replies fetch warning:", error.message);
@@ -611,12 +615,12 @@ export const subscribeSentRepliesFromFirestore = (userId, callback) => {
   try {
     const wsId = resolveWorkspaceId(userId);
     const repliesRef = collection(db, "users", wsId, "sent_replies");
-    const q = query(repliesRef, orderBy("sentAt", "desc"));
-    return onSnapshot(q, (snapshot) => {
+    return onSnapshot(repliesRef, (snapshot) => {
       const replies = [];
       snapshot.forEach((docSnap) => {
         replies.push({ id: docSnap.id, ...docSnap.data() });
       });
+      replies.sort((a, b) => new Date(b.sentAt || 0).getTime() - new Date(a.sentAt || 0).getTime());
       callback(replies);
     }, (error) => {
       console.warn("Real-time sent replies subscription notice:", error.message);

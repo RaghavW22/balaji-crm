@@ -208,14 +208,23 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
       if (repliesRes.ok) {
         const repliesData = await repliesRes.json();
         const backendReplies = Array.isArray(repliesData.replies) ? repliesData.replies : [];
+        const saveTasks = [];
         for (const br of backendReplies) {
           const existsInFs = combinedReplies.some(fr =>
             fr.sentAt === br.sentAt && fr.to === br.to && fr.productName === br.productName
           );
           if (!existsInFs) {
-            combinedReplies.unshift(br);
-            saveSentReplyToFirestore(targetUid, br).catch(() => {});
+            saveTasks.push(
+              saveSentReplyToFirestore(targetUid, br).then(res => {
+                combinedReplies.unshift(res.success ? { id: res.id, ...br } : br);
+              }).catch(() => {
+                combinedReplies.unshift(br);
+              })
+            );
           }
+        }
+        if (saveTasks.length > 0) {
+          await Promise.all(saveTasks);
         }
       }
     } catch (_) { /* backend may be starting */ }
