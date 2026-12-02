@@ -183,6 +183,45 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
     if (user && user.uid) {
       await saveApiSettingsToFirestore(user.uid, { isAutoReplyEnabled: newState });
     }
+    // Immediately notify the live backend email engine so it stops/starts sending replies
+    try {
+      await fetch(`${getBackendApiUrl()}/api/auto-reply-status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: newState })
+      });
+    } catch (_) {}
+  };
+
+  // Shared helper: Merge Sent Auto-Replies from Firestore + Backend Cache without losing persisted replies
+  const refreshSentReplies = async (uid) => {
+    const targetUid = uid || user?.uid;
+    if (!targetUid) return;
+
+    let combinedReplies = [];
+    const fsRepliesRes = await fetchSentRepliesFromFirestore(targetUid);
+    if (fsRepliesRes.success && Array.isArray(fsRepliesRes.replies)) {
+      combinedReplies = [...fsRepliesRes.replies];
+    }
+    try {
+      const repliesRes = await fetch(`${getBackendApiUrl()}/api/sent-replies`);
+      if (repliesRes.ok) {
+        const repliesData = await repliesRes.json();
+        const backendReplies = Array.isArray(repliesData.replies) ? repliesData.replies : [];
+        for (const br of backendReplies) {
+          const existsInFs = combinedReplies.some(fr =>
+            fr.sentAt === br.sentAt && fr.to === br.to && fr.productName === br.productName
+          );
+          if (!existsInFs) {
+            combinedReplies.unshift(br);
+            saveSentReplyToFirestore(targetUid, br).catch(() => {});
+          }
+        }
+      }
+    } catch (_) { /* backend may be starting */ }
+
+    combinedReplies.sort((a, b) => new Date(b.sentAt || 0).getTime() - new Date(a.sentAt || 0).getTime());
+    setSentReplies(combinedReplies);
   };
 
   // Load Dashboard Data (Inquiries, Settings, Products)
@@ -219,6 +258,11 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
         if (settingsRes.data.isAutoReplyEnabled !== undefined) {
           setIsAutoReplyEnabled(settingsRes.data.isAutoReplyEnabled);
           localStorage.setItem('is_auto_reply_enabled', String(settingsRes.data.isAutoReplyEnabled));
+          fetch(`${getBackendApiUrl()}/api/auto-reply-status`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: settingsRes.data.isAutoReplyEnabled })
+          }).catch(() => {});
         }
         if (settingsRes.data.backendApiUrl !== undefined && settingsRes.data.backendApiUrl) {
           if (!settingsRes.data.backendApiUrl.includes('localhost') && !settingsRes.data.backendApiUrl.includes('127.0.0.1')) {
@@ -304,29 +348,7 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
       }
 
       // 4. Fetch Sent Reply Emails from shared Firestore + Backend Cache (and persist backend replies to Firestore)
-      let combinedReplies = [];
-      const fsRepliesRes = await fetchSentRepliesFromFirestore(user.uid);
-      if (fsRepliesRes.success && Array.isArray(fsRepliesRes.replies)) {
-        combinedReplies = [...fsRepliesRes.replies];
-      }
-      try {
-        const repliesRes = await fetch(`${getBackendApiUrl()}/api/sent-replies`);
-        if (repliesRes.ok) {
-          const repliesData = await repliesRes.json();
-          const backendReplies = Array.isArray(repliesData.replies) ? repliesData.replies : [];
-          for (const br of backendReplies) {
-            const existsInFs = combinedReplies.some(fr =>
-              fr.sentAt === br.sentAt && fr.to === br.to && fr.productName === br.productName
-            );
-            if (!existsInFs) {
-              combinedReplies.unshift(br);
-              saveSentReplyToFirestore(user.uid, br).catch(() => {});
-            }
-          }
-        }
-      } catch (_) { /* backend may be starting */ }
-      combinedReplies.sort((a, b) => new Date(b.sentAt || 0).getTime() - new Date(a.sentAt || 0).getTime());
-      setSentReplies(combinedReplies);
+      await refreshSentReplies(user.uid);
     } else {
       setInquiries([]);
       setProducts([]);
@@ -1080,8 +1102,8 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                   onClick={() => {
                     setActiveTab('sent-replies');
                     setIsMobileSidebarOpen(false);
-                    // Refresh replies on tab visit
-                    fetch(`${getBackendApiUrl()}/api/sent-replies`).then(r => r.json()).then(d => setSentReplies(d.replies || [])).catch(() => {});
+                    // Refresh replies on tab visit (merged with Firestore so persisted replies never disappear)
+                    refreshSentReplies();
                   }}
                 >
                   <Send size={18} />
@@ -1979,7 +2001,7 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                     <button
                       className="btn-secondary"
                       style={{ width: 'auto', padding: '0.55rem 1rem', fontSize: '0.82rem' }}
-                      onClick={() => fetch(`${getBackendApiUrl()}/api/sent-replies`).then(r => r.json()).then(d => setSentReplies(d.replies || [])).catch(() => {})}
+                      onClick={() => refreshSentReplies()}
                     >
                       <CheckCircle2 size={15} />
                       <span>Refresh</span>

@@ -67,8 +67,9 @@ const IMAP_HOST = process.env.IMAP_HOST || 'imap.gmail.com';
 const IMAP_PORT = parseInt(process.env.IMAP_PORT || '993', 10);
 const POLL_INTERVAL_SECONDS = parseInt(process.env.POLL_INTERVAL_SECONDS || '15', 10);
 
-// Auto Email Reply Settings
-const AUTO_REPLY_ENABLED = (process.env.AUTO_REPLY_EMAIL_ENABLED || 'true').trim().toLowerCase() === 'true';
+// Auto Email Reply Settings (can be toggled live from the dashboard Start/Stop Auto-Reply button)
+const AUTO_REPLY_STATE_FILE = './auto_reply_state.json';
+let AUTO_REPLY_ENABLED = (process.env.AUTO_REPLY_EMAIL_ENABLED || 'true').trim().toLowerCase() === 'true';
 const SMTP_HOST = (process.env.SMTP_HOST || 'smtp.gmail.com').trim();
 const SMTP_PORT = parseInt(process.env.SMTP_PORT || '465', 10);
 const SMTP_FROM_NAME = (process.env.SMTP_FROM_NAME || 'Balaji Enterprises').trim();
@@ -123,6 +124,15 @@ const DELETED_LEADS_FILE = './deleted_leads_cache.json'; // Tracks deleted lead 
 const PRODUCTS_FILE      = './products_cache.json';    // Written by frontend via POST /api/sync-products
 const SENT_REPLIES_FILE  = './sent_replies_cache.json'; // Stores all auto-reply emails sent by the backend
 const RECENT_EMAILS_FILE = './recent_emails_cache.json'; // Rolling window of last 10 inbox emails from any sender
+
+try {
+  if (fs.existsSync(AUTO_REPLY_STATE_FILE)) {
+    const savedState = JSON.parse(fs.readFileSync(AUTO_REPLY_STATE_FILE, 'utf8') || '{}');
+    if (typeof savedState.enabled === 'boolean') {
+      AUTO_REPLY_ENABLED = savedState.enabled;
+    }
+  }
+} catch (_) {}
 
 // Load or initialize processed UIDs
 let processedUids = new Set();
@@ -1773,8 +1783,37 @@ const apiServer = http.createServer((req, res) => {
     res.end(JSON.stringify({ 
       status: 'online', 
       service: 'Balaji CRM Email Engine', 
+      autoReplyEnabled: AUTO_REPLY_ENABLED,
       timestamp: new Date().toISOString() 
     }));
+    return;
+  }
+
+  // ── GET / POST /api/auto-reply-status — live Start/Stop Auto-Reply toggle ──
+  if (req.url === '/api/auto-reply-status' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: true, enabled: AUTO_REPLY_ENABLED }));
+    return;
+  }
+
+  if (req.url === '/api/auto-reply-status' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => { body += chunk.toString(); });
+    req.on('end', () => {
+      try {
+        const payload = JSON.parse(body || '{}');
+        if (typeof payload.enabled === 'boolean') {
+          AUTO_REPLY_ENABLED = payload.enabled;
+          fs.writeFileSync(AUTO_REPLY_STATE_FILE, JSON.stringify({ enabled: AUTO_REPLY_ENABLED, updatedAt: new Date().toISOString() }, null, 2));
+          console.log(`${c.cyan}🔄 Auto-Reply Engine ${AUTO_REPLY_ENABLED ? `${c.green}STARTED (ENABLED)` : `${c.red}STOPPED (DISABLED)`}${c.reset}`);
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, enabled: AUTO_REPLY_ENABLED }));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: err.message }));
+      }
+    });
     return;
   }
 
