@@ -621,12 +621,8 @@ async function matchCatalogWithGemini(enquiredList = [], allProducts = [], fallb
     return null; // Signals caller to use local fallback
   }
 
-  const compactCatalog = allProducts.map(p => ({
-    id: p.id,
-    name: p.name,
-    group: p.group || '',
-    specs: (p.specs || '').slice(0, 120)
-  }));
+  // Send ONLY product index + name (no specs/descriptions/IDs) to keep token usage minimal even for large catalogs
+  const compactCatalogLines = allProducts.map((p, idx) => `${idx}: ${p.name}`).join('\n');
 
   const cleanedEnquiries = enquiredList.map(item => {
     const cleaned = cleanProductName(item);
@@ -635,30 +631,16 @@ async function matchCatalogWithGemini(enquiredList = [], allProducts = [], fallb
 
   if (cleanedEnquiries.length === 0) return [];
 
-  const prompt = `You are a B2B industrial product catalog matcher.
-Match each buyer's enquired product against the Seller Catalog below.
+  const prompt = `Match each enquired product to the best Seller Catalog item index (0-based), ignoring brand differences or using synonyms/abbreviations (e.g. "Diesel Exhaust Fluid"/"AdBlue" -> "Tata Genuine DEF (Diesel Exhaust Fluid)"; "Electrode" -> "D&H Secheron Hardfacing Electrode").
+If NO catalog item genuinely matches, set matchedIndex to null.
 
-Rules:
-1. Match even if the brand name is different, omitted, or added (e.g., "Diesel Exhaust Fluid" or "AdBlue" matches "Tata Genuine DEF (Diesel Exhaust Fluid)"; "Electrode" or "Welding Rod" matches "D&H Secheron Hardfacing Electrode").
-2. Match based on product type, synonyms, abbreviations, and technical equivalence.
-3. If NO product in the Seller Catalog genuinely matches the enquired item (for example, buyer asks for an unrelated product not in catalog), you MUST set "matchedProductId" to null so no wrong reply is sent.
+Return ONLY JSON:
+{"matches":[{"enquiredItem":string,"matchedIndex":number|null}]}
 
-Return ONLY strict JSON:
-{
-  "matches": [
-    {
-      "enquiredItem": string,
-      "matchedProductId": string | null,
-      "reason": string
-    }
-  ]
-}
+Enquired: ${JSON.stringify(cleanedEnquiries)}
 
-Enquired Products:
-${JSON.stringify(cleanedEnquiries)}
-
-Seller Catalog:
-${JSON.stringify(compactCatalog)}`;
+Catalog:
+${compactCatalogLines}`;
 
   const modelsToTry = [GEMINI_PRIMARY_MODEL, 'gemini-3.5-flash'].filter((v, i, a) => v && a.indexOf(v) === i);
 
@@ -694,15 +676,17 @@ ${JSON.stringify(compactCatalog)}`;
       const seenIds = new Set();
 
       for (const row of matchRows) {
-        if (!row?.matchedProductId) {
-          console.log(`${c.yellow}✘ AI Matcher: No catalog match for "${row?.enquiredItem || 'item'}" (${row?.reason || 'not in catalog'})${c.reset}`);
+        const idx = row?.matchedIndex;
+        if (idx === null || idx === undefined || typeof idx !== 'number' || !allProducts[idx]) {
+          console.log(`${c.yellow}✘ AI Matcher: No catalog match for "${row?.enquiredItem || 'item'}"${c.reset}`);
           continue;
         }
-        const foundProd = allProducts.find(p => String(p.id) === String(row.matchedProductId));
-        if (foundProd && !seenIds.has(foundProd.id)) {
-          seenIds.add(foundProd.id);
+        const foundProd = allProducts[idx];
+        const prodKey = foundProd.id || foundProd.name;
+        if (foundProd && !seenIds.has(prodKey)) {
+          seenIds.add(prodKey);
           results.push({ catalogProduct: foundProd, enquiredItem: row.enquiredItem || foundProd.name });
-          console.log(`${c.green}🤖 AI Matched "${row.enquiredItem}" → "${foundProd.name}" (${row.reason || 'semantic match'})${c.reset}`);
+          console.log(`${c.green}🤖 AI Matched "${row.enquiredItem}" → "${foundProd.name}"${c.reset}`);
         }
       }
 
