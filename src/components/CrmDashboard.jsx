@@ -63,6 +63,7 @@ import {
 import ApiSettingsModal from './ApiSettingsModal';
 import { parseIndiaMartEmail, DEFAULT_TARGET_SENDER, INDIAMART_SENDER_EMAIL } from '../utils/indiamartParser';
 import { uploadImageToCloudinary, getCloudinaryConfig, saveCloudinaryConfigLocally } from '../utils/cloudinaryUpload';
+import { AnimatedCounter, ActivitySparklinePanel } from './OverviewWidgets';
 
 export const DEFAULT_BACKEND_API_URL = 'https://balaji-email-engine.onrender.com';
 
@@ -1275,7 +1276,7 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                     <ShoppingBag size={24} />
                   </div>
                   <div>
-                    <div className="kpi-val">{inquiries.length}</div>
+                    <div className="kpi-val"><AnimatedCounter value={inquiries.length} /></div>
                     <div className="kpi-label">Email Inquiries</div>
                     <div className="kpi-trend up">
                       <Clock size={12} /> Active (&lt; 7 Days)
@@ -1288,7 +1289,7 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                     <Package size={24} />
                   </div>
                   <div>
-                    <div className="kpi-val">{products.length}</div>
+                    <div className="kpi-val"><AnimatedCounter value={products.length} /></div>
                     <div className="kpi-label">Listed Products</div>
                     <div className="kpi-trend up">
                       <Package size={12} /> View Catalog
@@ -1329,6 +1330,9 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                   </div>
                 </div>
               </div>
+
+              {/* 7-Day Activity Bar & Sparkline Panel */}
+              <ActivitySparklinePanel inquiries={inquiries} sentReplies={sentReplies} />
 
               {/* Quick Summary Grid */}
               <div className="dashboard-sections-grid">
