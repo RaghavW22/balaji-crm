@@ -997,9 +997,8 @@ async function sendProductReplyEmail(transporter, toEmail, buyerName, prod, cidM
   // Build inline image rows for this product (CIDs + fallback URLs so every image renders)
   const prodKey = prod.id || prod.name || 'prod';
   const entry = cidMap[prodKey] || cidMap[prod.id] || [];
-  const imgSources = Array.isArray(entry)
-    ? entry.map(item => (typeof item === 'string' ? `cid:${item}` : item))
-    : [];
+  // Each source already contains a cid: reference or a direct image URL.
+  const imgSources = Array.isArray(entry) ? entry : [];
 
   if (imgSources.length === 0) {
     const extraList = Array.isArray(prod.extraImageUrls)
