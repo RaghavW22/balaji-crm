@@ -1,3 +1,4 @@
+import { whatsappApi } from '../utils/whatsappApi';
 import React, { useState, useEffect } from 'react';
 import {
   X,
@@ -29,15 +30,58 @@ import { getCloudinaryConfig, saveCloudinaryConfigLocally } from '../utils/cloud
 export const DEFAULT_BACKEND_API_URL = 'https://balaji-email-engine.onrender.com';
 
 const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
-  if (!isOpen) return null;
+  const [wa, setWa] = useState({});
+  const [waBusy, setWaBusy] = useState(true);
+  const [waNotice, setWaNotice] = useState('');
+  const [waDirty, setWaDirty] = useState(false);
+  const changeWa = (field, value) => {
+    setWa(prev => ({ ...prev, [field]: value }));
+    setWaDirty(true);
+    setWaNotice('');
+  };
 
-  // WhatsApp Business Cloud API Integration State
-  const [whatsappToken, setWhatsappToken] = useState('');
-  const [whatsappPhoneId, setWhatsappPhoneId] = useState('');
-  const [whatsappWabaId, setWhatsappWabaId] = useState('');
-  const [whatsappTemplateName, setWhatsappTemplateName] = useState('buyer_inquiry_reply');
-  const [whatsappTemplateLanguage, setWhatsappTemplateLanguage] = useState('en_US');
-  const [whatsappSenderNumber, setWhatsappSenderNumber] = useState('');
+  useEffect(() => {
+    let mounted = true;
+    localStorage.removeItem('whatsapp_access_token');
+    whatsappApi(user, 'settings').then(data => {
+      if (mounted) setWa(data);
+    }).catch(err => {
+      if (mounted) setWaNotice(err.message);
+    }).finally(() => {
+      if (mounted) setWaBusy(false);
+    });
+    return () => { mounted = false; };
+  }, [user]);
+
+  const manageWhatsApp = async action => {
+    if (action === 'clear' && !window.confirm('Stop WhatsApp and clear this workspace’s WhatsApp credentials and opt-ins?')) return false;
+    setWaBusy(true);
+    setWaNotice('');
+    try {
+      const result = await whatsappApi(user, action, ['stop', 'clear'].includes(action) ? {} : {
+        token: wa.token?.trim(), phoneId: wa.phoneId?.trim(), wabaId: wa.wabaId?.trim(),
+        template: (wa.template ?? 'buyer_inquiry_reply').trim(), language: (wa.language ?? 'en_US').trim(),
+        contacts: wa.contacts, senderNumber: wa.senderNumber?.trim(), revision: wa.revision
+      });
+      if (action === 'test') {
+        setWaNotice('Phone ID and approved template verified. No message was sent.');
+      } else {
+        setWa(result);
+        setWaDirty(false);
+        setWaNotice(action === 'clear' ? 'WhatsApp settings cleared.' : result.enabled
+          ? 'WhatsApp is running for opted-in buyers.' : 'WhatsApp is stopped.');
+        // Remove any token saved by the previous browser-based setup.
+        const cleanup = await saveApiSettingsToFirestore(user.uid, { whatsappToken: '' });
+        if (!cleanup.success) setWaNotice('WhatsApp updated. Could not clear the legacy token from shared settings.');
+      }
+      return true;
+    } catch (err) {
+      setWaNotice(err.message);
+      return false;
+    } finally {
+      setWaBusy(false);
+    }
+  };
 
   // Email Auto-Reply State
   const [autoReplyEnabled, setAutoReplyEnabled] = useState(true);
@@ -162,13 +206,6 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
     let isMounted = true;
 
     const loadSettings = async () => {
-      // WhatsApp local fallbacks
-      setWhatsappToken(localStorage.getItem('whatsapp_access_token') || '');
-      setWhatsappPhoneId(localStorage.getItem('whatsapp_phone_id') || '');
-      setWhatsappWabaId(localStorage.getItem('whatsapp_waba_id') || '');
-      setWhatsappTemplateName(localStorage.getItem('whatsapp_template_name') || 'buyer_inquiry_reply');
-      setWhatsappTemplateLanguage(localStorage.getItem('whatsapp_template_language') || 'en_US');
-      setWhatsappSenderNumber(localStorage.getItem('whatsapp_sender_number') || '');
 
       // Email auto-reply local fallbacks
       const storedAutoReply = localStorage.getItem('auto_reply_email_enabled');
@@ -191,12 +228,6 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
       if (user && user.uid) {
         const res = await fetchApiSettingsFromFirestore(user.uid);
         if (res.success && res.data && isMounted) {
-          if (res.data.whatsappToken !== undefined) setWhatsappToken(res.data.whatsappToken);
-          if (res.data.whatsappPhoneId !== undefined) setWhatsappPhoneId(res.data.whatsappPhoneId);
-          if (res.data.whatsappWabaId !== undefined) setWhatsappWabaId(res.data.whatsappWabaId);
-          if (res.data.whatsappTemplateName !== undefined) setWhatsappTemplateName(res.data.whatsappTemplateName);
-          if (res.data.whatsappTemplateLanguage !== undefined) setWhatsappTemplateLanguage(res.data.whatsappTemplateLanguage);
-          if (res.data.whatsappSenderNumber !== undefined) setWhatsappSenderNumber(res.data.whatsappSenderNumber);
           if (res.data.autoReplyEnabled !== undefined) setAutoReplyEnabled(res.data.autoReplyEnabled);
           if (res.data.autoReplySenderName !== undefined) setAutoReplySenderName(res.data.autoReplySenderName);
           if (res.data.cloudinaryCloudName !== undefined) {
@@ -232,18 +263,13 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
 
   const handleSave = async (e) => {
     e.preventDefault();
+    if (waBusy && waDirty) return;
+    if (waDirty && !await manageWhatsApp(wa.enabled ? 'start' : 'save')) return;
     setIsSaving(true);
 
     const cleanBackendUrl = backendApiUrl.trim().replace(/\/+$/, '');
 
     const settingsData = {
-      // WhatsApp Business Integration Payload
-      whatsappToken: whatsappToken.trim(),
-      whatsappPhoneId: whatsappPhoneId.trim(),
-      whatsappWabaId: whatsappWabaId.trim(),
-      whatsappTemplateName: whatsappTemplateName.trim(),
-      whatsappTemplateLanguage: whatsappTemplateLanguage.trim(),
-      whatsappSenderNumber: whatsappSenderNumber.trim(),
       // Email Auto-Reply Payload
       autoReplyEnabled,
       autoReplySenderName: autoReplySenderName.trim(),
@@ -255,12 +281,6 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
     };
 
     // Save to LocalStorage
-    localStorage.setItem('whatsapp_access_token', settingsData.whatsappToken);
-    localStorage.setItem('whatsapp_phone_id', settingsData.whatsappPhoneId);
-    localStorage.setItem('whatsapp_waba_id', settingsData.whatsappWabaId);
-    localStorage.setItem('whatsapp_template_name', settingsData.whatsappTemplateName);
-    localStorage.setItem('whatsapp_template_language', settingsData.whatsappTemplateLanguage);
-    localStorage.setItem('whatsapp_sender_number', settingsData.whatsappSenderNumber);
     localStorage.setItem('backend_api_url', cleanBackendUrl);
     localStorage.setItem('auto_reply_email_enabled', String(autoReplyEnabled));
     localStorage.setItem('auto_reply_sender_name', autoReplySenderName.trim());
@@ -279,32 +299,6 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
       setSavedSuccess(false);
       onClose();
     }, 1200);
-  };
-
-  // Clear Stored API Keys
-  const handleClearApiKeys = async () => {
-    if (window.confirm("Clear all stored WhatsApp integration credentials from settings?")) {
-      localStorage.removeItem('whatsapp_access_token');
-      localStorage.removeItem('whatsapp_phone_id');
-      localStorage.removeItem('whatsapp_waba_id');
-      localStorage.removeItem('whatsapp_template_name');
-      localStorage.removeItem('whatsapp_sender_number');
-
-      setWhatsappToken('');
-      setWhatsappPhoneId('');
-      setWhatsappWabaId('');
-      setWhatsappSenderNumber('');
-
-      if (user && user.uid) {
-        await saveApiSettingsToFirestore(user.uid, {
-          whatsappToken: '',
-          whatsappPhoneId: '',
-          whatsappWabaId: '',
-          whatsappSenderNumber: ''
-        });
-      }
-      alert("Stored WhatsApp credentials cleared successfully!");
-    }
   };
 
   // Clear Product Requests Database
@@ -465,11 +459,12 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
                 <input
                   id="whatsapp-token"
                   type="password"
-                  required
                   className="form-input"
-                  placeholder="EAAG... (Meta Cloud API Access Token)"
-                  value={whatsappToken}
-                  onChange={(e) => setWhatsappToken(e.target.value)}
+                  autoComplete="new-password"
+                  placeholder={wa.configured ? "Saved on server. Leave blank to keep it." : "Meta Cloud API Access Token"}
+                  value={wa.token ?? ''}
+                  disabled={waBusy}
+                  onChange={e => changeWa('token', e.target.value)}
                 />
               </div>
             </div>
@@ -483,18 +478,18 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
                 <input
                   id="whatsapp-phone-id"
                   type="text"
-                  required
                   className="form-input"
                   style={{ paddingLeft: '1rem' }}
                   placeholder="e.g. 104829104829104"
-                  value={whatsappPhoneId}
-                  onChange={(e) => setWhatsappPhoneId(e.target.value)}
+                  value={wa.phoneId ?? ''}
+                  disabled={waBusy}
+                  onChange={e => changeWa('phoneId', e.target.value)}
                 />
               </div>
 
               <div className="form-group">
                 <label className="form-label" htmlFor="whatsapp-waba-id">
-                  3. WhatsApp Business Account ID (WABA)
+                  3. WhatsApp Business Account ID (WABA) *
                 </label>
                 <input
                   id="whatsapp-waba-id"
@@ -502,8 +497,9 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
                   className="form-input"
                   style={{ paddingLeft: '1rem' }}
                   placeholder="e.g. 204910294810294"
-                  value={whatsappWabaId}
-                  onChange={(e) => setWhatsappWabaId(e.target.value)}
+                  value={wa.wabaId ?? ''}
+                  disabled={waBusy}
+                  onChange={e => changeWa('wabaId', e.target.value)}
                 />
               </div>
             </div>
@@ -519,11 +515,11 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
                   <input
                     id="whatsapp-template-name"
                     type="text"
-                    required
                     className="form-input"
                     placeholder="buyer_inquiry_reply"
-                    value={whatsappTemplateName}
-                    onChange={(e) => setWhatsappTemplateName(e.target.value)}
+                    value={wa.template ?? 'buyer_inquiry_reply'}
+                    disabled={waBusy}
+                    onChange={e => changeWa('template', e.target.value)}
                   />
                 </div>
               </div>
@@ -538,8 +534,9 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
                   className="form-input"
                   style={{ paddingLeft: '1rem' }}
                   placeholder="en_US"
-                  value={whatsappTemplateLanguage}
-                  onChange={(e) => setWhatsappTemplateLanguage(e.target.value)}
+                  value={wa.language ?? 'en_US'}
+                  disabled={waBusy}
+                  onChange={e => changeWa('language', e.target.value)}
                 />
               </div>
             </div>
@@ -556,10 +553,29 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
                   type="text"
                   className="form-input"
                   placeholder="e.g. +91 98765 43210"
-                  value={whatsappSenderNumber}
-                  onChange={(e) => setWhatsappSenderNumber(e.target.value)}
+                  value={wa.senderNumber ?? ''}
+                  disabled={waBusy}
+                  onChange={e => changeWa('senderNumber', e.target.value)}
                 />
               </div>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label" htmlFor="wa-consent">Buyers who opted in to WhatsApp</label>
+              <textarea id="wa-consent" rows={3} className="form-input" disabled={waBusy}
+                placeholder="One number per line, including country code" value={wa.contacts || ''}
+                onChange={e => changeWa('contacts', e.target.value)} />
+              <small>Only add buyers who gave permission. An email enquiry alone does not count. STOP replies remove the number.</small>
+            </div>
+            <small>Use an approved image header and body fields for product, price and specifications, in that order.</small>
+            <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+              <button type="button" className="btn-secondary" disabled={waBusy} onClick={() => manageWhatsApp('test')}>Test WhatsApp Connection</button>
+              <button type="button" className="btn-primary" disabled={waBusy} onClick={() => manageWhatsApp(wa.enabled ? 'stop' : 'start')}>
+                {wa.enabled ? 'Stop WhatsApp' : 'Save & Start WhatsApp'}
+              </button>
+            </div>
+            <div role="status" style={{ fontSize: '0.85rem' }}>
+              {waBusy ? 'Checking WhatsApp…' : waNotice || (wa.enabled ? 'WhatsApp running' : 'WhatsApp stopped')}
             </div>
 
             {/* ── EMAIL AUTO-REPLY SECTION ── */}
@@ -811,10 +827,10 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
                 type="button"
                 className="btn-secondary"
                 style={{ padding: '0.45rem 0.85rem', fontSize: '0.78rem', color: 'var(--accent-amber)', borderColor: 'rgba(245, 158, 11, 0.3)' }}
-                onClick={handleClearApiKeys}
+                onClick={() => manageWhatsApp('clear')} disabled={waBusy}
                 title="Clear WhatsApp API Keys"
               >
-                Clear Keys
+                Clear WhatsApp Keys
               </button>
 
               <button

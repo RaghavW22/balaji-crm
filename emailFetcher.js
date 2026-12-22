@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import { catalogPrompt } from './server/catalogPrompt.js';
+import { sendWhatsApp, handleWhatsApp } from './server/whatsappEngine.js';
 import dns from 'dns';
 if (dns.setDefaultResultOrder) {
   dns.setDefaultResultOrder('ipv4first');
@@ -470,7 +472,7 @@ const inFlightSignatures = new Set();
 // ----------------------------------------------------------------------
 // 📖 Print Full Email Content & Parse in Terminal
 // ----------------------------------------------------------------------
-async function displayAndProcessEmail(rawBody, senderRaw, subjectRaw, dateRaw, uid = null) {
+async function displayAndProcessEmail(rawBody, senderRaw, subjectRaw, dateRaw, uid = null, senderAddress = '') {
   const senderClean = (senderRaw || '').trim();
   const subjectClean = (subjectRaw || '(No Subject)').trim();
   const dateClean = dateRaw ? new Date(dateRaw).toLocaleString() : new Date().toLocaleString();
@@ -582,7 +584,10 @@ async function displayAndProcessEmail(rawBody, senderRaw, subjectRaw, dateRaw, u
   console.log(`     • ${c.bold}Order Value    :${c.reset} ${lead.product?.orderValue || 'N/A'}`);
   console.log(`     • ${c.bold}Requirement    :${c.reset} ${lead.product?.requirement_details}`);
 
-  console.log(`\n💬 ${c.bold}WhatsApp Bot Status:${c.reset} ${c.green}Auto-reply template & catalog photo ready for ${lead.buyer?.phone}${c.reset}`);
+  // WhatsApp has its own switch and failures must never interrupt email delivery.
+  void sendWhatsApp(lead, senderAddress, matchEnquiredProductsToCatalog).catch(() =>
+    console.warn('WhatsApp dispatch unavailable. Check Firebase Admin configuration and connectivity.')
+  );
 
   // 3. ── AUTO EMAIL REPLY ──
   if (AUTO_REPLY_ENABLED) {
@@ -631,26 +636,14 @@ async function matchCatalogWithGemini(enquiredList = [], allProducts = [], fallb
     return null; // Signals caller to use local fallback
   }
 
-  // Send ONLY product index + name (no specs/descriptions/IDs) to keep token usage minimal even for large catalogs
-  const compactCatalogLines = allProducts.map((p, idx) => `${idx}: ${p.name}`).join('\n');
-
-  const cleanedEnquiries = enquiredList.map(item => {
-    const cleaned = cleanProductName(item);
-    return cleaned || (fallbackProductName ? cleanProductName(fallbackProductName) : item) || item;
+  // Preserve model numbers and dimensions that price cleanup can strip (e.g. E-7018).
+  const enquiries = enquiredList.map(item => {
+    const raw = String(item || '').trim();
+    return cleanProductName(raw) ? raw : cleanProductName(fallbackProductName);
   }).filter(Boolean);
+  if (!enquiries.length) return [];
 
-  if (cleanedEnquiries.length === 0) return [];
-
-  const prompt = `Match each enquired product to the best Seller Catalog item index (0-based), ignoring brand differences or using synonyms/abbreviations (e.g. "Diesel Exhaust Fluid"/"AdBlue" -> "Tata Genuine DEF (Diesel Exhaust Fluid)"; "Electrode" -> "D&H Secheron Hardfacing Electrode").
-If NO catalog item genuinely matches, set matchedIndex to null.
-
-Return ONLY JSON:
-{"matches":[{"enquiredItem":string,"matchedIndex":number|null}]}
-
-Enquired: ${JSON.stringify(cleanedEnquiries)}
-
-Catalog:
-${compactCatalogLines}`;
+  const prompt = catalogPrompt(enquiries, allProducts);
 
   const modelsToTry = [GEMINI_PRIMARY_MODEL, 'gemini-3.5-flash'].filter((v, i, a) => v && a.indexOf(v) === i);
 
@@ -682,12 +675,15 @@ ${compactCatalogLines}`;
 
       const parsed = JSON.parse(rawText);
       const matchRows = Array.isArray(parsed?.matches) ? parsed.matches : [];
+      // Only trust selections tied to the original buyer requests in order.
+      if (matchRows.length !== enquiries.length ||
+          matchRows.some((row, i) => row?.enquiredItem !== enquiries[i])) return [];
       const results = [];
       const seenIds = new Set();
 
       for (const row of matchRows) {
         const idx = row?.matchedIndex;
-        if (idx === null || idx === undefined || typeof idx !== 'number' || !allProducts[idx]) {
+        if (!Number.isInteger(idx) || !allProducts[idx]) {
           console.log(`${c.yellow}✘ AI Matcher: No catalog match for "${row?.enquiredItem || 'item'}"${c.reset}`);
           continue;
         }
@@ -712,12 +708,12 @@ ${compactCatalogLines}`;
 // ----------------------------------------------------------------------
 // 🖼️  Catalog Matcher — matches buyer's enquired products against catalog
 // ----------------------------------------------------------------------
-async function matchEnquiredProductsToCatalog(enquiredList = [], fallbackProductName = '') {
+async function matchEnquiredProductsToCatalog(enquiredList = [], fallbackProductName = '', catalog = null) {
   try {
-    let allProducts = [];
+    let allProducts = catalog ?? [];
 
     // Read from local products_cache.json (synced by frontend)
-    if (fs.existsSync(PRODUCTS_FILE)) {
+    if (!catalog && fs.existsSync(PRODUCTS_FILE)) {
       try {
         const raw = fs.readFileSync(PRODUCTS_FILE, 'utf8');
         const cached = JSON.parse(raw || '[]');
@@ -1682,7 +1678,7 @@ async function _runPollInbox() {
           }
 
           console.log(`\n[${getTs()}] Displaying email [${i + 1}/${newMessages.length}] (UID: ${uid || 'N/A'}) in terminal...`);
-          await displayAndProcessEmail(body, fromAddress, subject, date, uid);
+          await displayAndProcessEmail(body, fromAddress, subject, date, uid, parsed.from?.value?.[0]?.address);
         }
       }
     }
@@ -1808,13 +1804,15 @@ async function _runPollInbox() {
 const apiServer = http.createServer((req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
     res.end();
     return;
   }
+
+  if (req.url.startsWith('/api/whatsapp/')) return handleWhatsApp(req, res);
 
   if (req.url === '/' || req.url === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
