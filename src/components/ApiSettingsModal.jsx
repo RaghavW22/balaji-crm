@@ -54,14 +54,14 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
   }, [user]);
 
   const manageWhatsApp = async action => {
-    if (action === 'clear' && !window.confirm('Stop WhatsApp and clear this workspace’s WhatsApp credentials and opt-ins?')) return false;
+    if (action === 'clear' && !window.confirm('Stop WhatsApp and clear this workspace’s WhatsApp credentials?')) return false;
     setWaBusy(true);
     setWaNotice('');
     try {
       const result = await whatsappApi(user, action, ['stop', 'clear'].includes(action) ? {} : {
         token: wa.token?.trim(), phoneId: wa.phoneId?.trim(), wabaId: wa.wabaId?.trim(),
         template: (wa.template ?? 'buyer_inquiry_reply').trim(), language: (wa.language ?? 'en_US').trim(),
-        contacts: wa.contacts, senderNumber: wa.senderNumber?.trim(), revision: wa.revision
+        senderNumber: wa.senderNumber?.trim(), revision: wa.revision
       });
       if (action === 'test') {
         setWaNotice('Phone ID and approved template verified. No message was sent.');
@@ -69,7 +69,7 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
         setWa(result);
         setWaDirty(false);
         setWaNotice(action === 'clear' ? 'WhatsApp settings cleared.' : result.enabled
-          ? 'WhatsApp is running for opted-in buyers.' : 'WhatsApp is stopped.');
+          ? 'WhatsApp is running for new matched enquiries.' : 'WhatsApp is stopped.');
         // Remove any token saved by the previous browser-based setup.
         const cleanup = await saveApiSettingsToFirestore(user.uid, { whatsappToken: '' });
         if (!cleanup.success) setWaNotice('WhatsApp updated. Could not clear the legacy token from shared settings.');
@@ -560,13 +560,7 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
               </div>
             </div>
 
-            <div className="form-group">
-              <label className="form-label" htmlFor="wa-consent">Buyers who opted in to WhatsApp</label>
-              <textarea id="wa-consent" rows={3} className="form-input" disabled={waBusy}
-                placeholder="One number per line, including country code" value={wa.contacts || ''}
-                onChange={e => changeWa('contacts', e.target.value)} />
-              <small>Only add buyers who gave permission. An email enquiry alone does not count. STOP replies remove the number.</small>
-            </div>
+            <small>WhatsApp uses the buyer’s number from each new matched enquiry. Enable only for enquiries with messaging permission. STOP replies are respected.</small>
             <small>Use an approved image header and body fields for product, price and specifications, in that order.</small>
             <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
               <button type="button" className="btn-secondary" disabled={waBusy} onClick={() => manageWhatsApp('test')}>Test WhatsApp Connection</button>

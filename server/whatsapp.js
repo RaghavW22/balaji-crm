@@ -17,10 +17,7 @@ export function settings(input, saved = {}) {
     throw new SetupError('Enter a token, Phone Number ID and WhatsApp Business Account ID.');
   if (!/^[a-z0-9_]+$/.test(template || '') || !/^[a-z]{2,3}(_[A-Z]{2})?$/.test(language || ''))
     throw new SetupError('Enter the approved template name and language code.');
-  const contacts = String(input.contacts || '').split(/[,\n]/).map(s => s.trim()).filter(Boolean);
-  const optedIn = [...new Set(contacts.map(phoneNumber))];
-  if (optedIn.includes('')) throw new SetupError('Check each opted-in phone number. Use the country code.');
-  return { token, phoneId, wabaId, template, language, senderNumber, optedIn };
+  return { token, phoneId, wabaId, template, language, senderNumber };
 }
 
 export async function graph(config, path, payload) {

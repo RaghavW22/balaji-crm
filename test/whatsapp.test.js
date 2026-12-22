@@ -6,7 +6,7 @@ import { dispatch, handleWhatsApp } from '../server/whatsappEngine.js';
 import { phoneNumber, settings, validate, prepare, transition, SetupError } from '../server/whatsapp.js';
 
 const input = { token: 'test-only', phoneId: '321', wabaId: '123', template: 'buyer_inquiry_reply',
-  language: 'en_US', contacts: '+91 98765 43210' };
+  language: 'en_US' };
 const saved = { ...settings(input), enabled: true, revision: 'v1' };
 const lead = { query_id: 'IMQ_UID_24', buyer: { phone: '9876543210' }, enquiredProductsList: ['DEF'] };
 const product = { name: 'DEF', price: '₹100', unit: 'per litre', specs: '20\n litres', imageUrl: 'https://example.org/photo.jpg' };
@@ -22,6 +22,14 @@ function store(initial = saved) {
     set: v => { data = v; }, update: v => { data = { ...data, ...v }; }, delete: () => { data = undefined; }
   });
   const config = doc('config', initial);
+  const optOuts = new Map();
+  config.collection = name => {
+    assert.equal(name, 'optOuts');
+    return { doc(number) {
+      if (!optOuts.has(number)) optOuts.set(number, doc(number));
+      return optOuts.get(number);
+    } };
+  };
   const record = doc(lead.query_id);
   const records = { doc: () => record, orderBy: () => ({ limit: () => ({ get: () => ({ docs: [record] }) }) }) };
   const db = {
@@ -41,10 +49,10 @@ async function api(state, action, data, headers = { authorization: 'Bearer owner
   return res;
 }
 
-test('normalizes India and international numbers, rejects ambiguous contacts', () => {
+test('normalizes India and international numbers, rejects invalid numbers', () => {
   assert.equal(phoneNumber('98765-43210'), '919876543210');
   assert.equal(phoneNumber('+1 (202) 555-0100'), '12025550100');
-  assert.throws(() => settings({ ...input, contacts: 'N/A' }), SetupError);
+  assert.equal(phoneNumber('N/A'), '');
   assert.throws(() => settings({ ...input, phoneId: '../' }), SetupError);
   assert.equal(settings({ ...input, token: '' }, saved).token, saved.token);
 });
@@ -57,6 +65,33 @@ test('requires a matching sender and an approved three-variable media template',
     await assert.rejects(validate(saved, async (cfg, path) => path.includes('templates')
       ? { data: [{ ...approved, ...change }] } : meta(cfg, path)), SetupError);
   assert.throws(() => prepare(saved, { ...product, imageUrl: '' }, '123', 'a'), SetupError);
+});
+
+test('new buyer numbers work without a list and old settings never expose it', async () => {
+  process.env.WHATSAPP_ADMIN_UIDS = 'owner';
+  const state = store({ ...saved, optedIn: [] });
+  const admin = await api(state, 'settings');
+  assert.equal(admin.code, 200);
+  assert.equal('contacts' in admin.data || 'optedIn' in admin.data, false);
+  const sent = [];
+  await dispatch(state, { ...lead, buyer: { phone: '+91 87654 32109' } }, match, async (_, path, data) => {
+    sent.push(data.to);
+    return { messages: [{ id: 'wamid.new' }] };
+  });
+  assert.deepEqual(sent, ['918765432109']);
+});
+
+test('a STOP arriving during matching or an invalid phone prevents delivery', async () => {
+  for (const phone of ['N/A', lead.buyer.phone]) {
+    const state = store();
+    let calls = 0;
+    await dispatch(state, { ...lead, buyer: { phone } }, async () => {
+      state.config.collection('optOuts').doc('919876543210').set({ stoppedAt: Date.now() });
+      return match();
+    }, () => calls++);
+    assert.equal(calls, 0);
+    assert.equal(state.record.data().status, 'blocked');
+  }
 });
 
 test('one template with image and three fields, replay suppressed, accepted is not delivered', async () => {
@@ -80,9 +115,9 @@ test('one template with image and three fields, replay suppressed, accepted is n
   assert.equal(result.data.statuses[lead.query_id].sent, false);
 });
 
-test('stopped, no consent, no match and mid-match stop never contact Meta', async () => {
+test('stopped, no match and mid-match stop never contact Meta', async () => {
   let calls = 0;
-  for (const changes of [{ enabled: false }, { optedIn: [] }, {}]) {
+  for (const changes of [{ enabled: false }, {}]) {
     const state = store({ ...saved, ...changes });
     await dispatch(state, lead, async () => [], () => calls++);
     assert.equal(state.record.data()?.status, changes.enabled === false ? undefined : 'blocked');
@@ -115,7 +150,13 @@ test('signed events advance status, reject replay regressions and revoke consent
   const signature = 'sha256=' + createHmac('sha256', 'fake-secret').update(JSON.stringify(payload)).digest('hex');
   assert.equal((await api(state, 'webhook', payload, { 'x-hub-signature-256': signature })).code, 200);
   assert.equal(state.record.data().status, 'read');
-  assert.deepEqual(state.config.data().optedIn, []);
+  assert.equal((await state.config.collection('optOuts').doc('919876543210').get()).exists, true);
+  state.record.delete();
+  let attempts = 0;
+  await dispatch(state, { ...lead, query_id: 'IMQ_UID_25' }, match, () => attempts++);
+  assert.equal(attempts, 0);
+  assert.equal(state.record.data().status, 'blocked');
+  assert.match(state.record.data().reason, /opted out/);
   assert.equal(transition({ status: 'sent', messageId: 'one' }, { status: 'read', id: 'two' }), null);
   assert.equal(transition({ status: 'accepted' }, { status: 'failed', errors: [{ code: 10 }] }).status, 'failed');
 });

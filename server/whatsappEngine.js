@@ -42,7 +42,6 @@ export async function dispatch({ db, config, records }, lead, match, request = g
   let prepared, reason;
   try {
     if (!to) throw new SetupError('Invalid buyer phone number.');
-    if (!saved.optedIn.includes(to)) throw new SetupError('No recorded WhatsApp opt-in.');
     const products = await db.collection('users/' + workspace + '/products').get();
     const catalog = products.docs.map(doc => ({ ...doc.data(), id: doc.id }));
     const matches = await match(lead.enquiredProductsList || [], lead.product?.name, catalog);
@@ -55,9 +54,12 @@ export async function dispatch({ db, config, records }, lead, match, request = g
   const claimed = await db.runTransaction(async tx => {
     const current = (await tx.get(config)).data();
     if (!current?.enabled || current.revision !== saved.revision || (await tx.get(ref)).exists) return false;
-    tx.create(ref, { createdAt: Date.now(), phoneId: saved.phoneId, status: reason ? 'blocked' : 'pending',
-      reason: reason || '', ...prepared?.info });
-    return !reason;
+    // Check STOP at reservation time, including requests received while Gemini was matching.
+    const blocked = to && (await tx.get(config.collection('optOuts').doc(to))).exists;
+    const skipReason = blocked ? 'Buyer opted out of WhatsApp.' : reason;
+    tx.create(ref, { createdAt: Date.now(), phoneId: saved.phoneId, status: skipReason ? 'blocked' : 'pending',
+      reason: skipReason || '', ...prepared?.info });
+    return !skipReason;
   });
   if (!claimed) return;
   let event;
@@ -87,12 +89,8 @@ async function webhook({ db, config, records }, payload) {
       for (const msg of value.messages || []) {
         const text = msg.text?.body || msg.button?.text || msg.interactive?.button_reply?.title || '';
         if (!/^(stop|unsubscribe|opt out|cancel|end|quit)$/i.test(text.trim())) continue;
-        await db.runTransaction(async tx => {
-          const current = (await tx.get(config)).data();
-          const number = phoneNumber(msg.from);
-          if (current?.phoneId === saved.phoneId && current.optedIn.includes(number))
-            tx.update(config, { optedIn: current.optedIn.filter(n => n !== number), revision: randomUUID() });
-        });
+        const number = phoneNumber(msg.from);
+        if (number) await config.collection('optOuts').doc(number).set({ stoppedAt: Date.now() });
       }
       for (const event of value.statuses || []) {
         if (!event.id || !['sent', 'delivered', 'read', 'failed'].includes(event.status)) continue;
@@ -117,8 +115,10 @@ async function body(req, max) {
 }
 
 function publicSettings(data = {}) {
-  const { token, optedIn, ...fields } = data;
-  return { ...fields, configured: !!token, enabled: !!data.enabled, contacts: (optedIn || []).join('\n') };
+  const { phoneId, wabaId, template, language, senderNumber, revision } = data;
+  return { phoneId, wabaId, template, language, senderNumber, revision,
+    configured: !!data.token, enabled: !!data.enabled };
+
 }
 
 export async function handleWhatsApp(req, res, getBackend = backend, request = graph) {
@@ -180,7 +180,7 @@ export async function handleWhatsApp(req, res, getBackend = backend, request = g
     const saved = { ...next, revision: randomUUID(), enabled: action === 'start' };
     await db.runTransaction(async tx => {
       if ((await tx.get(config)).data()?.revision !== input.revision)
-        throw new SetupError('Settings or opt-ins changed. Reopen settings to refresh.');
+        throw new SetupError('Settings changed. Reopen settings to refresh.');
       tx.set(config, saved);
     });
     return reply(200, publicSettings(saved));

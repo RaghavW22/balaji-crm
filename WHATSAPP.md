@@ -19,14 +19,14 @@ Create an [approved media template](https://www.postman.com/meta/whatsapp-busine
 
 In **API Settings**, enter the access token, phone number ID, business account ID, template name and language. The display phone number is optional. **Test WhatsApp Connection** reads the sender and template from Meta without sending anything. It cannot confirm messaging permission, webhook delivery or billing.
 
-Enter only numbers for buyers who have given permission. Use a country code and one number per line. Ten-digit Indian mobile numbers default to +91. Keep the opt-in evidence separately. Saving replaces the list. A signed STOP, UNSUBSCRIBE, OPT OUT, CANCEL, END or QUIT reply removes the number. Honor other opt-out requests manually. See the [WhatsApp Business Messaging Policy](https://business.whatsapp.com/policy).
+The CRM reads the buyer number from each new matched enquiry. Ten-digit Indian mobile numbers default to +91. Before enabling automatic replies, make sure your enquiry process collects permission for WhatsApp messaging. Keep the evidence separately and honor any previous opt-outs. The CRM does not verify consent. Signed STOP, UNSUBSCRIBE, OPT OUT, CANCEL, END and QUIT replies block future sends to that number in this workspace. See the [WhatsApp Business Messaging Policy](https://business.whatsapp.com/policy).
 
-Select **Save & Start WhatsApp**. Test first with only a consenting test number in the list. A new IndiaMART enquiry must arrive from an @indiamart.com address via the backend inbox. Manual imports and the local test sender do not trigger WhatsApp. The backend uses the shared Firestore catalog. The matched product needs a price and a public HTTPS image that Meta can load. Only one image goes into the WhatsApp template. Email keeps its existing multi-image behavior.
+Select **Save & Start WhatsApp**. A new IndiaMART enquiry must arrive from an @indiamart.com address via the backend inbox. Manual imports and the local test sender do not trigger WhatsApp. The backend uses the shared Firestore catalog. The matched product needs a price and a public HTTPS image that Meta can load. Only one image goes into the WhatsApp template. Email keeps its existing multi-image behavior.
 
 ## Checking results
 
 The dashboard refreshes the latest 100 dispatch records every minute. Accepted means Meta returned a message ID. Sent, delivered and read come from webhook events. If a message stays accepted, check the app subscription, webhook URL and signing secret. If a request times out, verify its status with Meta before contacting the buyer again. The backend reserves the inbox UID before sending and does not automatically retry it.
 
-**Stop WhatsApp** pauses new sends while keeping credentials and opt-ins. **Clear WhatsApp Keys** removes them. Both actions leave email enabled or disabled as previously configured. Historical dispatch records stay in Firestore for duplicate prevention.
+**Stop WhatsApp** pauses new sends while keeping credentials. **Clear WhatsApp Keys** removes the connection settings. Saved STOP requests remain in effect. Both actions leave email enabled or disabled as previously configured. Historical dispatch records stay in Firestore for duplicate prevention.
 
 Run `node --test test/whatsapp.test.js` for offline tests and `npm run build` for the frontend build.
