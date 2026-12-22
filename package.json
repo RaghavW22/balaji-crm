@@ -17,6 +17,7 @@
     "concurrently": "^10.0.5",
     "dotenv": "^17.4.2",
     "firebase": "^10.12.2",
+    "firebase-admin": "^13.10.0",
     "imap-simple": "^5.1.0",
     "lucide-react": "^0.395.0",
     "mailparser": "^3.9.26",

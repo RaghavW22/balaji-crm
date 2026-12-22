@@ -1,0 +1,122 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+export class SetupError extends Error {}
+
+export function phoneNumber(input) {
+  const value = String(input ?? '').replace(/[\s().-]/g, '');
+  if (/^[6-9]\d{9}$/.test(value)) return '91' + value;
+  if (/^\+?[1-9]\d{7,14}$/.test(value)) return value.replace(/^\+/, '');
+  return '';
+}
+
+export function settings(input, saved = {}) {
+  const apiKey = (input.apiKey ?? input.token)?.trim() || saved.apiKey;
+  const { appId = '', appName = '', template = '', language = 'en_US' } = input;
+  const source = phoneNumber(input.source);
+  if (![apiKey, appId, appName, template, language].every(v => typeof v === 'string') ||
+      !apiKey || !/^\S+$/.test(apiKey) || !/^[a-zA-Z0-9_-]+$/.test(appId.trim()) || !source)
+    throw new SetupError('Enter a Gupshup API Key, App ID and valid Source WhatsApp number.');
+  if (!/^[a-zA-Z0-9_-]+$/.test(template.trim()) || !/^[a-z]{2,3}(_[A-Z]{2})?$/.test(language.trim()))
+    throw new SetupError('Enter the approved Gupshup Template ID/name and language code.');
+  return {
+    apiKey,
+    appId: appId.trim(),
+    appName: appName.trim(),
+    source,
+    template: template.trim(),
+    language: language.trim()
+  };
+}
+
+export async function gupshup(config, path, payload) {
+  const isPost = !!payload;
+  const url = isPost
+    ? 'https://api.gupshup.io/wa/' + path
+    : 'https://api.gupshup.io/wa/' + path;
+  const headers = { apikey: config.apiKey };
+  let body;
+  if (isPost) {
+    headers['Content-Type'] = 'application/x-www-form-urlencoded';
+    body = new URLSearchParams(payload).toString();
+  } else {
+    headers.accept = 'application/json';
+  }
+  const response = await fetch(url, {
+    method: isPost ? 'POST' : 'GET',
+    headers,
+    redirect: 'error',
+    signal: AbortSignal.timeout(15000),
+    body
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.status === 'error') {
+    const detail = data.message || response.status;
+    throw new SetupError('Gupshup rejected the request (' + detail + '). Check API key, App ID, source number and template settings.');
+  }
+  return data;
+}
+
+export async function validate(config, request = gupshup) {
+  const { appId, template, language } = config;
+  const res = await request(config, 'app/' + encodeURIComponent(appId) + '/template?templateStatus=APPROVED');
+  const list = res.templates || res.data || [];
+  const match = list.find(t =>
+    (t.id === template || t.elementName === template) &&
+    (!t.languageCode || t.languageCode === language) &&
+    (!t.status || t.status === 'APPROVED')
+  );
+  if (!match) throw new SetupError('No approved Gupshup template found for this ID/name and language.');
+  if (match.templateType && match.templateType.toUpperCase() !== 'IMAGE')
+    throw new SetupError('Gupshup template must have an IMAGE header type.');
+  if (typeof match.data === 'string' && match.data.match(/\{\{.*?\}\}/g)?.join() !== '{{1}},{{2}},{{3}}')
+    throw new SetupError('Use an image header and exactly three body variables in order for product, price and specifications.');
+}
+
+export function prepare(config, product, to, key) {
+  if (!product) throw new SetupError('No catalog match.');
+  const photo = product.imageUrl || (Array.isArray(product.extraImageUrls)
+    ? product.extraImageUrls[0] : product.extraImageUrls?.split(/[,\n]/)[0]);
+  if (!photo || !URL.canParse(photo) || new URL(photo).protocol !== 'https:')
+    throw new SetupError('A public HTTPS product image is required.');
+  if (!product.name || !product.price) throw new SetupError('Product name or price missing.');
+  const [name, price, specs] = [product.name, [product.price, product.unit].filter(Boolean).join(' '),
+    product.specs || 'Available on request'].map(v => String(v).replace(/\s+/g, ' ').trim());
+  if (name.length + price.length + specs.length > 900)
+    throw new SetupError('Product details are too long for the template.');
+  const info = { templateName: config.template, matchedProduct: name, priceSent: price, specsSent: specs, photoSent: photo };
+  const payload = {
+    source: config.source,
+    destination: to,
+    'src.name': config.appName || config.appId,
+    template: JSON.stringify({ id: config.template, params: [name, price, specs] }),
+    message: JSON.stringify({ type: 'image', image: { link: photo } })
+  };
+  return { info, payload, key };
+}
+
+export function validWebhookToken(provided, expected) {
+  if (!expected || !provided || typeof provided !== 'string') return false;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export function validSignature(raw, signature, secret) {
+  if (!secret || !/^sha256=[a-f0-9]{64}$/.test(signature || '')) return false;
+  const digest = createHmac('sha256', secret).update(raw).digest();
+  return timingSafeEqual(digest, Buffer.from(signature.slice(7), 'hex'));
+}
+
+// Webhooks can arrive before the send response and out of order.
+export function transition(record, event) {
+  const rank = ['pending', 'unknown', 'accepted', 'sent', 'failed', 'delivered', 'read'];
+  if (!record || (record.messageId && record.messageId !== event.id) ||
+      rank.indexOf(event.status) <= rank.indexOf(record.status)) return null;
+  return {
+    status: event.status,
+    messageId: event.id || '',
+    reason: event.status === 'failed'
+      ? event.reason || 'Gupshup delivery failure (' + (event.code || 'unknown') + ').'
+      : event.status === 'unknown' ? 'No confirmation from Gupshup. Automatic retry suppressed.' : ''
+  };
+}

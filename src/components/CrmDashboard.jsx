@@ -60,6 +60,7 @@ import {
   clearAllSentRepliesFromFirestore,
   deleteSentReplyFromFirestore
 } from '../firebaseConfig';
+import { whatsappApi } from '../utils/whatsappApi';
 import ApiSettingsModal from './ApiSettingsModal';
 import { parseIndiaMartEmail, DEFAULT_TARGET_SENDER, INDIAMART_SENDER_EMAIL } from '../utils/indiamartParser';
 import { uploadImageToCloudinary, getCloudinaryConfig, saveCloudinaryConfigLocally } from '../utils/cloudinaryUpload';
@@ -108,6 +109,39 @@ const clearDeletedLeadIds = () => {
   } catch (_) {}
 };
 
+function SentReplyProducts({ reply, inquiries }) {
+  // productName is the sent product used for deduplication, even when the buyer asked for another brand.
+  const sent = reply.matchedProductName?.trim() || reply.productName?.trim();
+  const original = !reply.enquiredItem?.trim() && reply.emailUid
+    ? inquiries.find(item => String(item.emailUid) === String(reply.emailUid))
+    : null;
+  const requested = reply.enquiredItem?.trim() ||
+    (original?.enquiredProductsList?.length === 1 ? original.enquiredProductsList[0] : null) ||
+    (!original?.enquiredProductsList?.length && original?.product?.name) ||
+    (reply.matchedProductName && reply.productName !== sent ? reply.productName : null);
+  const normalize = name => name.trim().replace(/\s+/g, ' ').toLowerCase();
+  const different = requested && sent && normalize(requested) !== normalize(sent);
+  const nameStyle = { fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-primary)', overflowWrap: 'anywhere' };
+
+  return (
+    <>
+      <div style={{ background: 'var(--input-bg)', borderRadius: '8px', padding: '0.5rem 0.75rem', border: '1px solid var(--glass-border)' }}>
+        <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginBottom: '2px' }}>PRODUCT ENQUIRED</div>
+        <div style={nameStyle}>{requested || 'Not recorded'}</div>
+      </div>
+      <div style={{ background: 'rgba(16,185,129,0.07)', borderRadius: '8px', padding: '0.5rem 0.75rem', border: '1px solid rgba(16,185,129,0.2)' }}>
+        <div style={{ fontSize: '0.68rem', color: 'var(--accent-emerald)', marginBottom: '2px' }}>CATALOG MATCH SENT</div>
+        <div style={nameStyle}>{sent || 'Not recorded'}</div>
+        {different && (
+          <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
+            The email included this catalog match under a different name.
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
 const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
   // Navigation State ('overview' | 'requests' | 'products' | 'settings')
   const [activeTab, setActiveTab] = useState('overview');
@@ -128,8 +162,6 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
   });
   const [isFetchingEmail, setIsFetchingEmail] = useState(false);
   const [fetchNotice, setFetchNotice] = useState(null);
-  const [whatsappToken, setWhatsappToken] = useState('');
-  const [whatsappPhoneId, setWhatsappPhoneId] = useState('');
 
   // Search Filter States
   const [searchQuery, setSearchQuery] = useState('');
@@ -140,10 +172,37 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
   const [previewImageModal, setPreviewImageModal] = useState(null);
 
   // Selected Inquiry Modal
-  const [activeInquiryModal, setActiveInquiryModal] = useState(null);
+  const [selectedInquiry, setActiveInquiryModal] = useState(null);
 
   // Ingested Product Inquiries State
-  const [inquiries, setInquiries] = useState([]);
+  const [rawInquiries, setInquiries] = useState([]);
+  const [waState, setWaState] = useState({});
+  useEffect(() => {
+    if (!user || isSettingsOpen) return;
+    let mounted = true;
+    const refresh = async () => {
+      try {
+        const result = await whatsappApi(user, 'status');
+        if (mounted) setWaState(result);
+      } catch {
+        if (mounted) setWaState({ unavailable: true });
+      }
+    };
+    refresh();
+    const timer = setInterval(refresh, 60000);
+    return () => { mounted = false; clearInterval(timer); };
+  }, [user, isSettingsOpen]);
+
+  // Ignore legacy simulated delivery flags. Use only the server's dispatch records.
+  const withWhatsApp = item => {
+    const record = waState.statuses?.[item.query_id];
+    return { ...item, whatsappStatus: record || {
+      status: waState.unavailable ? 'unavailable' : 'unconfirmed',
+      reason: waState.unavailable ? 'WhatsApp status unavailable.' : 'No recent WhatsApp dispatch recorded.'
+    } };
+  };
+  const inquiries = rawInquiries.map(withWhatsApp);
+  const activeInquiryModal = selectedInquiry && withWhatsApp(selectedInquiry);
   const [isLoading, setIsLoading] = useState(true);
 
   // Seller Products State
@@ -251,8 +310,6 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
     setEmailAddress(localStorage.getItem('email_address') || '');
     setEmailPassword(localStorage.getItem('email_password') || '');
     setTargetSenderEmail(localStorage.getItem('target_sender_email') || DEFAULT_TARGET_SENDER);
-    setWhatsappToken(localStorage.getItem('whatsapp_access_token') || '');
-    setWhatsappPhoneId(localStorage.getItem('whatsapp_phone_id') || '');
 
     const savedAutoReply = localStorage.getItem('is_auto_reply_enabled');
     if (savedAutoReply !== null) {
@@ -272,8 +329,6 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
           setTargetSenderEmail(settingsRes.data.targetSenderEmail || DEFAULT_TARGET_SENDER);
           localStorage.setItem('target_sender_email', settingsRes.data.targetSenderEmail || DEFAULT_TARGET_SENDER);
         }
-        if (settingsRes.data.whatsappToken !== undefined) setWhatsappToken(settingsRes.data.whatsappToken);
-        if (settingsRes.data.whatsappPhoneId !== undefined) setWhatsappPhoneId(settingsRes.data.whatsappPhoneId);
         if (settingsRes.data.isAutoReplyEnabled !== undefined) {
           setIsAutoReplyEnabled(settingsRes.data.isAutoReplyEnabled);
           localStorage.setItem('is_auto_reply_enabled', String(settingsRes.data.isAutoReplyEnabled));
@@ -606,33 +661,6 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
 
     const leadData = parseResult.data;
 
-    // Check against seller catalog
-    const matchRes = findBestCatalogMatch(leadData.product?.name);
-    let whatsappStatus = { sent: false, reason: 'Auto-reply disabled or no product match' };
-
-    if (!isAutoReplyEnabled) {
-      whatsappStatus = {
-        sent: false,
-        reason: 'Auto-Reply is currently STOPPED. Enable Auto-Reply to automatically send WhatsApp responses.'
-      };
-    } else if (matchRes && matchRes.product) {
-      whatsappStatus = {
-        sent: true,
-        templateName: localStorage.getItem('whatsapp_template_name') || 'buyer_inquiry_reply',
-        matchedProduct: matchRes.product.name,
-        priceSent: matchRes.product.price,
-        specsSent: matchRes.product.specs || 'Standard specifications',
-        photoSent: matchRes.product.imageUrl || ''
-      };
-    } else {
-      whatsappStatus = {
-        sent: false,
-        reason: `Product "${leadData.product?.name}" was not found in your seller catalog. Auto-reply blocked to prevent wrong pricing.`
-      };
-    }
-
-    leadData.whatsappStatus = whatsappStatus;
-
     // Save lead to Firestore Database
     let savedId = `lead-${Date.now()}`;
     if (user && user.uid) {
@@ -645,7 +673,7 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
 
     setFetchNotice({
       type: 'success',
-      text: `✅ Successfully fetched inquiry from ${targetSenderEmail}! (${whatsappStatus.sent ? 'WhatsApp Auto-Reply Sent' : 'Auto-Reply Blocked: ' + whatsappStatus.reason})`
+      text: 'Inquiry imported. WhatsApp runs only for new backend enquiries.'
     });
 
     setIsFetchingEmail(false);
@@ -1005,13 +1033,13 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
             {isAutoReplyEnabled ? (
               <>
                 <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: 'var(--accent-emerald)', boxShadow: '0 0 6px var(--accent-emerald)' }}></span>
-                <span>Auto-Reply: <strong>RUNNING</strong></span>
+                <span>Email Auto-Reply: <strong>RUNNING</strong></span>
                 <span style={{ fontSize: '0.68rem', padding: '0.1rem 0.4rem', borderRadius: '10px', background: 'var(--accent-rose)', color: '#fff', marginLeft: '4px', fontWeight: 'bold' }}>STOP</span>
               </>
             ) : (
               <>
                 <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: 'var(--accent-rose)' }}></span>
-                <span>Auto-Reply: <strong>STOPPED</strong></span>
+                <span>Email Auto-Reply: <strong>STOPPED</strong></span>
                 <span style={{ fontSize: '0.68rem', padding: '0.1rem 0.4rem', borderRadius: '10px', background: 'var(--accent-emerald)', color: '#fff', marginLeft: '4px', fontWeight: 'bold' }}>START</span>
               </>
             )}
@@ -1147,7 +1175,7 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                 >
                   <Settings size={18} />
                   <span>API Settings</span>
-                  {(!whatsappToken) && (
+                  {(!waState.configured) && (
                     <span className="sidebar-badge" style={{ background: 'rgba(245, 158, 11, 0.2)', color: 'var(--accent-amber)', borderColor: 'rgba(245, 158, 11, 0.3)' }}>
                       Setup
                     </span>
@@ -1208,7 +1236,7 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                 }}>
                   <div>
                     <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', fontWeight: '700', marginBottom: '4px' }}>
-                      Reply Engine
+                      Email Reply Engine
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                       <span
@@ -1320,12 +1348,12 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                     <MessageSquare size={24} />
                   </div>
                   <div>
-                    <div className="kpi-val" style={{ fontSize: '1.2rem', color: whatsappToken ? 'var(--accent-emerald)' : 'var(--accent-amber)' }}>
-                      {whatsappToken ? 'Active' : 'Missing Token'}
+                    <div className="kpi-val" style={{ fontSize: '1.2rem', color: waState.enabled ? 'var(--accent-emerald)' : 'var(--accent-amber)' }}>
+                      {waState.unavailable ? 'Unavailable' : waState.enabled ? 'Active' : 'Stopped'}
                     </div>
                     <div className="kpi-label">WhatsApp Business API</div>
                     <div className="kpi-trend neutral">
-                      {whatsappToken ? '● Auto-Template Ready' : '⚠ Action Required'}
+                      {waState.configured ? 'Manage in API Settings' : 'Setup in API Settings'}
                     </div>
                   </div>
                 </div>
@@ -1405,12 +1433,12 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                             {isSent ? (
                               <div style={{ background: 'rgba(16, 185, 129, 0.08)', padding: '0.45rem 0.75rem', borderRadius: '6px', fontSize: '0.75rem', color: 'var(--accent-emerald)', border: '1px solid rgba(16, 185, 129, 0.2)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                                 <CheckCircle2 size={14} />
-                                <span><strong>WhatsApp Template Auto-Sent:</strong> Photo &amp; Specs Delivered</span>
+                                <span><strong>WhatsApp</strong> {inquiry.whatsappStatus.status}</span>
                               </div>
                             ) : (
                               <div style={{ background: 'rgba(244, 63, 94, 0.08)', padding: '0.45rem 0.75rem', borderRadius: '6px', fontSize: '0.75rem', color: 'var(--accent-rose)', border: '1px solid rgba(244, 63, 94, 0.2)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                                 <XCircle size={14} />
-                                <span><strong>Auto-Reply Blocked:</strong> Product Not Found in Catalog</span>
+                                <span><strong>WhatsApp</strong> {inquiry.whatsappStatus.status}</span>
                               </div>
                             )}
                           </div>
@@ -1547,7 +1575,7 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                 <div style={{ marginTop: '1.25rem', background: 'rgba(244, 63, 94, 0.1)', border: '1px solid rgba(244, 63, 94, 0.3)', padding: '0.85rem 1.1rem', borderRadius: 'var(--radius-md)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', color: 'var(--accent-rose)', fontSize: '0.85rem', fontWeight: '700' }}>
                     <AlertTriangle size={18} />
-                    <span>Auto-Reply System is currently STOPPED. Incoming email leads will NOT receive automated WhatsApp replies.</span>
+                    <span>Email auto-reply is stopped. Manage WhatsApp separately in API Settings.</span>
                   </div>
                   <button
                     onClick={toggleAutoReplySystem}
@@ -1659,19 +1687,16 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
 
                             <div>
                               <div style={{ fontSize: '0.88rem', fontWeight: '800', color: isWhatsAppSent ? 'var(--accent-emerald)' : 'var(--accent-rose)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                WhatsApp Reply Status: {isWhatsAppSent ? "AUTOMATED TEMPLATE SENT" : "AUTO-REPLY BLOCKED"}
+                                WhatsApp Reply Status: {inquiry.whatsappStatus.status.toUpperCase()}
                               </div>
                               <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                                {isWhatsAppSent
-                                  ? `Approved Meta Template "${inquiry.whatsappStatus?.templateName || 'buyer_inquiry_reply'}" delivered with catalog photo, price (${inquiry.whatsappStatus?.priceSent || matchedProd?.price}), and specs.`
-                                  : (inquiry.whatsappStatus?.reason || "Requested product is not found in seller catalog. Auto-reply was automatically prevented to avoid wrong pricing.")
-                                }
+                                {inquiry.whatsappStatus.reason || inquiry.whatsappStatus.matchedProduct}
                               </div>
                             </div>
                           </div>
 
                           {/* Right: Helpful Action for Unmatched Product */}
-                          {!isWhatsAppSent && (
+                          {inquiry.whatsappStatus.reason === 'No catalog match.' && (
                             <button
                               onClick={() => setIsAddProductModalOpen(true)}
                               className="btn-secondary"
@@ -2095,16 +2120,7 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
 
                         {/* Reply Details */}
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.5rem', marginTop: '0.25rem' }}>
-                          <div style={{ background: 'var(--input-bg)', borderRadius: '8px', padding: '0.5rem 0.75rem', border: '1px solid var(--glass-border)' }}>
-                            <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginBottom: '2px' }}>PRODUCT ENQUIRED</div>
-                            <div style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-primary)' }}>{reply.productName || '—'}</div>
-                          </div>
-                          {reply.matchedProductName && (
-                            <div style={{ background: 'rgba(16,185,129,0.07)', borderRadius: '8px', padding: '0.5rem 0.75rem', border: '1px solid rgba(16,185,129,0.2)' }}>
-                              <div style={{ fontSize: '0.68rem', color: 'var(--accent-emerald)', marginBottom: '2px' }}>CATALOG MATCH SENT</div>
-                              <div style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-primary)' }}>{reply.matchedProductName}</div>
-                            </div>
-                          )}
+                          <SentReplyProducts reply={reply} inquiries={inquiries} />
                           <div style={{ background: 'var(--input-bg)', borderRadius: '8px', padding: '0.5rem 0.75rem', border: '1px solid var(--glass-border)' }}>
                             <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginBottom: '2px' }}>ORDER VALUE</div>
                             <div style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--accent-emerald)' }}>{reply.orderValue || '—'}</div>
@@ -2509,26 +2525,26 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                 {activeInquiryModal.whatsappStatus?.sent ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                     <div style={{ fontSize: '0.9rem', color: 'var(--text-primary)', fontWeight: '700' }}>
-                      ✅ WhatsApp Template Auto-Sent Successfully
+                      WhatsApp message {activeInquiryModal.whatsappStatus.status}
                     </div>
                     <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: '1.5' }}>
-                      • <strong>Meta Template:</strong> <code>{activeInquiryModal.whatsappStatus?.templateName || 'buyer_inquiry_reply'}</code><br />
+                      • <strong>Gupshup Template:</strong> <code>{activeInquiryModal.whatsappStatus?.templateName || 'buyer_inquiry_reply'}</code><br />
                       • <strong>Matched Catalog Item:</strong> {activeInquiryModal.whatsappStatus?.matchedProduct}<br />
-                      • <strong>Price Delivered:</strong> <span style={{ color: 'var(--accent-emerald)', fontWeight: 'bold' }}>{activeInquiryModal.whatsappStatus?.priceSent}</span><br />
-                      • <strong>Technical Specs Delivered:</strong> {activeInquiryModal.whatsappStatus?.specsSent}
+                      • <strong>Price:</strong> <span style={{ color: 'var(--accent-emerald)', fontWeight: 'bold' }}>{activeInquiryModal.whatsappStatus?.priceSent}</span><br />
+                      • <strong>Technical Specs:</strong> {activeInquiryModal.whatsappStatus?.specsSent}
                     </div>
                     {activeInquiryModal.whatsappStatus?.photoSent && (
                       <div style={{ marginTop: '0.4rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                         <img src={activeInquiryModal.whatsappStatus.photoSent} alt="Sent photo" style={{ width: '48px', height: '48px', borderRadius: '6px', objectFit: 'cover', border: '1px solid var(--glass-border)' }} />
-                        <span style={{ fontSize: '0.75rem', color: 'var(--accent-emerald)' }}>📸 Catalog photo delivered to buyer's WhatsApp</span>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--accent-emerald)' }}>📸 Product image in template</span>
                       </div>
                     )}
                   </div>
                 ) : (
                   <div style={{ fontSize: '0.88rem', color: 'var(--text-primary)' }}>
-                    🛑 <strong>Auto-Reply Status: BLOCKED (NO CATALOG MATCH)</strong><br />
+                    <strong>WhatsApp {activeInquiryModal.whatsappStatus.status}</strong><br />
                     <span style={{ fontSize: '0.8rem', color: 'var(--accent-rose)', display: 'block', marginTop: '4px' }}>
-                      {activeInquiryModal.whatsappStatus?.reason || "The product requested by the buyer is not listed in your seller catalog. Automated WhatsApp response was blocked to prevent sending wrong details."}
+                      {activeInquiryModal.whatsappStatus.reason || activeInquiryModal.whatsappStatus.matchedProduct}
                     </span>
                   </div>
                 )}
@@ -2810,7 +2826,7 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
       )}
 
       {/* API Settings Modal */}
-      <ApiSettingsModal
+      {isSettingsOpen && <ApiSettingsModal
         isOpen={isSettingsOpen}
         onClose={() => {
           setIsSettingsOpen(false);
@@ -2818,7 +2834,7 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
         }}
         user={user}
         onDataCleared={() => setInquiries([])}
-      />
+      />}
 
       {/* PERSISTENT FLOATING CORNER BETA VERSION BADGE */}
       <div style={{
