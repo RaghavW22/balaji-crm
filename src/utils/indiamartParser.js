@@ -120,13 +120,14 @@ export const parseIndiaMartEmail = (rawEmailContent, senderEmail = '', allowedSe
   }
 
   const isEnquirySubject = /^(?:fwd:\s*|re:\s*)*enquiry\b/i.test(cleanSubject) || /^\s*(?:subject\s*:\s*)?(?:fwd:\s*|re:\s*)*enquiry\b/im.test(content);
+  const isTestSender = lowerSender.includes('25128067@pvgcoet.ac.in') || lowerContent.includes('25128067@pvgcoet.ac.in');
   const isIndiaMartDomain = lowerSender.includes('@indiamart.com') || lowerContent.includes('@indiamart.com');
   const isConfiguredSender = sendersList.some(s => lowerSender.includes(s) || lowerContent.includes(s));
 
-  // Strictly require subject starting with "Enquiry" (allowing Fwd:/Re:), or legacy raw-body calls without subject from authorized senders
+  // Strictly require subject starting with "Enquiry" (allowing Fwd:/Re:) or test sender 25128067@pvgcoet.ac.in
   const isTargetSender = cleanSubject
-    ? isEnquirySubject
-    : (isEnquirySubject || isIndiaMartDomain || isConfiguredSender);
+    ? (isEnquirySubject || isTestSender)
+    : (isEnquirySubject || isTestSender || isIndiaMartDomain || isConfiguredSender);
 
   if (!isTargetSender) {
     return {
