@@ -8,12 +8,12 @@ import { simpleParser } from 'mailparser';
 import nodemailer from 'nodemailer';
 import https from 'https';
 import http from 'http';
-import { 
-  parseIndiaMartEmail, 
-  DEFAULT_TARGET_SENDER, 
-  cleanProductName, 
-  stripForComparison, 
-  normalizeTokens 
+import {
+  parseIndiaMartEmail,
+  DEFAULT_TARGET_SENDER,
+  cleanProductName,
+  stripForComparison,
+  normalizeTokens
 } from './src/utils/indiamartParser.js';
 
 // Global process error barriers to prevent crashes from async socket/network errors on cloud hosts
@@ -118,11 +118,11 @@ if (!SELLER_EMAIL || !SELLER_APP_PASSWORD) {
 
 import fs from 'fs';
 
-const LEADS_FILE         = './leads_cache.json';
+const LEADS_FILE = './leads_cache.json';
 const PROCESSED_UIDS_FILE = './processed_uids.json';
 const DELETED_LEADS_FILE = './deleted_leads_cache.json'; // Tracks deleted lead identifiers to prevent resurrection
-const PRODUCTS_FILE      = './products_cache.json';    // Written by frontend via POST /api/sync-products
-const SENT_REPLIES_FILE  = './sent_replies_cache.json'; // Stores all auto-reply emails sent by the backend
+const PRODUCTS_FILE = './products_cache.json';    // Written by frontend via POST /api/sync-products
+const SENT_REPLIES_FILE = './sent_replies_cache.json'; // Stores all auto-reply emails sent by the backend
 const RECENT_EMAILS_FILE = './recent_emails_cache.json'; // Rolling window of last 10 inbox emails from any sender
 
 try {
@@ -132,7 +132,7 @@ try {
       AUTO_REPLY_ENABLED = savedState.enabled;
     }
   }
-} catch (_) {}
+} catch (_) { }
 
 // Load or initialize processed UIDs
 let processedUids = new Set();
@@ -161,7 +161,7 @@ function recordDeletedLead(identifier) {
   deletedLeads.add(String(identifier));
   try {
     fs.writeFileSync(DELETED_LEADS_FILE, JSON.stringify([...deletedLeads], null, 2));
-  } catch (_) {}
+  } catch (_) { }
 }
 
 function isLeadDeleted(lead) {
@@ -192,17 +192,17 @@ function saveLeadToCache(leadData) {
     // 2) Same query_id
     // 3) Same buyer phone (when not N/A) AND same product name
     // 4) Same subject AND same buyer email AND same product name
-    const isDup = existing.some(item => 
+    const isDup = existing.some(item =>
       (leadData.emailUid && item.emailUid === leadData.emailUid) ||
       (leadData.query_id && item.query_id === leadData.query_id) ||
       (item.buyer?.phone && leadData.buyer?.phone &&
-       leadData.buyer.phone !== 'N/A' &&
-       item.buyer.phone === leadData.buyer.phone && 
-       item.product?.name === leadData.product?.name) ||
+        leadData.buyer.phone !== 'N/A' &&
+        item.buyer.phone === leadData.buyer.phone &&
+        item.product?.name === leadData.product?.name) ||
       (item.subject && leadData.subject &&
-       item.subject === leadData.subject &&
-       (item.buyer?.email || '') === (leadData.buyer?.email || '') &&
-       item.product?.name === leadData.product?.name)
+        item.subject === leadData.subject &&
+        (item.buyer?.email || '') === (leadData.buyer?.email || '') &&
+        item.product?.name === leadData.product?.name)
     );
     if (!isDup) {
       existing.unshift(leadData);
@@ -228,7 +228,7 @@ function saveSentReplyToCache(replyData) {
     // Keep last 200 sent replies
     if (existing.length > 200) existing = existing.slice(0, 200);
     fs.writeFileSync(SENT_REPLIES_FILE, JSON.stringify(existing, null, 2));
-  } catch (_) {}
+  } catch (_) { }
 }
 
 // Helper to maintain a rolling list of the last 10 inbox emails from ANY sender
@@ -262,7 +262,7 @@ function updateRecentEmailsCache(newEntries = []) {
 
     const top10 = merged.slice(0, 10);
     fs.writeFileSync(RECENT_EMAILS_FILE, JSON.stringify(top10, null, 2));
-  } catch (_) {}
+  } catch (_) { }
 }
 
 // ----------------------------------------------------------------------
@@ -401,7 +401,7 @@ ${compactBody}`;
       let cleanProd = (parsedJson.productName || '').trim();
       if (!cleanProd && subjectClean) {
         const subjMatch = subjectClean.match(/Enquiry\s+(?:for|regarding|about)?\s*(.*?)\s+(?:from|by)\b/i) ||
-                          subjectClean.match(/Enquiry\s+(?:for|regarding|about)?\s*(.*)$/i);
+          subjectClean.match(/Enquiry\s+(?:for|regarding|about)?\s*(.*)$/i);
         if (subjMatch && subjMatch[1]) {
           cleanProd = cleanProductName(subjMatch[1].trim()) || subjMatch[1].trim();
         }
@@ -499,11 +499,12 @@ async function displayAndProcessEmail(rawBody, senderRaw, subjectRaw, dateRaw, u
     return false;
   }
 
-  // Strictly process ONLY emails whose subject starts with "Enquiry" (allowing Fwd:/Re: prefixes)
+  // Process emails whose subject starts with "Enquiry" OR emails from test sender 25128067@pvgcoet.ac.in
   const isEnquirySubject = /^(?:fwd:\s*|re:\s*)*enquiry\b/i.test(subjectClean);
+  const isTestSender = senderClean.toLowerCase().includes('25128067@pvgcoet.ac.in');
 
-  if (!isEnquirySubject) {
-    console.log(`[${getTs()}] ${c.red}⏭️  FILTER VERDICT: SKIPPED (Subject "${subjectClean}" does not start with "Enquiry")${c.reset}`);
+  if (!isEnquirySubject && !isTestSender) {
+    console.log(`[${getTs()}] ${c.red}⏭️  FILTER VERDICT: SKIPPED (Subject "${subjectClean}" does not start with "Enquiry" and sender is not 25128067@pvgcoet.ac.in)${c.reset}`);
     console.log(`${c.magenta}================================================================================${c.reset}\n`);
     return false;
   }
@@ -524,7 +525,7 @@ async function displayAndProcessEmail(rawBody, senderRaw, subjectRaw, dateRaw, u
         console.log(`ℹ️  Lead (UID: ${uid}) already cached. Skipping duplicate.`);
         return false;
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   // Primary Approach: Gemini AI Extraction (returns 100% structured data)
@@ -563,14 +564,14 @@ async function displayAndProcessEmail(rawBody, senderRaw, subjectRaw, dateRaw, u
         (uid && item.emailUid === uid) ||
         (lead.query_id && item.query_id === lead.query_id) ||
         (item.subject && subjectClean && item.subject === subjectClean &&
-         (item.buyer?.email || '') === (lead.buyer?.email || '') &&
-         item.product?.name === lead.product?.name)
+          (item.buyer?.email || '') === (lead.buyer?.email || '') &&
+          item.product?.name === lead.product?.name)
       );
       if (alreadyCached) {
         console.log(`ℹ️  Lead (UID: ${uid || 'N/A'} | "${lead.product?.name}") already processed once. Skipping duplicate.`);
         return false;
       }
-    } catch (_) {}
+    } catch (_) { }
   }
   console.log(`\n${c.green}📋 EXTRACTED CRM LEAD INFORMATION:${c.reset}`);
   console.log(`     • ${c.bold}Product Name   :${c.reset} ${c.cyan}${lead.product?.name}${c.reset}`);
@@ -725,7 +726,7 @@ async function matchEnquiredProductsToCatalog(enquiredList = [], fallbackProduct
           allProducts = cached;
           console.log(`${c.cyan}📋 Loaded ${allProducts.length} catalog products from products_cache.json${c.reset}`);
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     if (allProducts.length === 0) {
@@ -824,7 +825,7 @@ async function matchEnquiredProductsToCatalog(enquiredList = [], fallbackProduct
         // 1. Exact match ignoring case, spaces, and punctuation
         if (prodCleanNorm === enqCleanNorm && enqCleanNorm.length > 0) {
           score += 100;
-        } 
+        }
         // 2. Substring containment: Handles generic inquiries (e.g. "Electrode" in "D&H Secheron Hardfacing Electrode"
         // or "Diesel Exhaust Fluid" in "Tata Genuine DEF (Diesel Exhaust Fluid)")
         else if (prodCleanNorm.includes(enqCleanNorm) || enqCleanNorm.includes(prodCleanNorm)) {
@@ -887,33 +888,47 @@ async function matchEnquiredProductsToCatalog(enquiredList = [], fallbackProduct
 }
 
 // ----------------------------------------------------------------------
-// 📥 Download Image as Buffer — hardened against wsarecv/socket-closed errors
+// 📥 Download Image as Buffer — follows redirects & hardened against socket errors
 // ----------------------------------------------------------------------
-function downloadImageBuffer(imageUrl) {
+function downloadImageBuffer(imageUrl, maxRedirects = 4) {
   return new Promise((resolve) => {
     if (!imageUrl || !imageUrl.startsWith('http')) { resolve(null); return; }
-    const protocol = imageUrl.startsWith('https') ? https : http;
-    let settled = false;
-    const done = (val) => { if (!settled) { settled = true; resolve(val); } };
 
-    let req;
-    try {
-      req = protocol.get(imageUrl, { timeout: 5000 }, (res) => {
-        if (res.statusCode !== 200) { res.resume(); done(null); return; }
-        const chunks = [];
-        res.on('data', chunk => chunks.push(chunk));
-        res.on('end', () => {
-          const contentType = res.headers['content-type'] || 'image/jpeg';
-          done({ buffer: Buffer.concat(chunks), contentType });
+    function fetchImg(currUrl, hops) {
+      if (hops <= 0) { resolve(null); return; }
+      const protocol = currUrl.startsWith('https') ? https : http;
+      let settled = false;
+      const done = (val) => { if (!settled) { settled = true; resolve(val); } };
+
+      let req;
+      try {
+        req = protocol.get(currUrl, { timeout: 12000 }, (res) => {
+          if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+            res.resume();
+            try {
+              const nextUrl = new URL(res.headers.location, currUrl).toString();
+              fetchImg(nextUrl, hops - 1);
+            } catch (_) { done(null); }
+            return;
+          }
+          if (res.statusCode !== 200) { res.resume(); done(null); return; }
+          const chunks = [];
+          res.on('data', chunk => chunks.push(chunk));
+          res.on('end', () => {
+            const contentType = res.headers['content-type'] || 'image/jpeg';
+            done({ buffer: Buffer.concat(chunks), contentType });
+          });
+          res.on('error', () => done(null));
         });
-        res.on('error', () => done(null));
-      });
-      req.setTimeout(5000, () => { req.destroy(); done(null); });
-      req.on('error', () => {
-        if (req && !req.destroyed) req.destroy();
-        done(null);
-      });
-    } catch (_) { done(null); }
+        req.setTimeout(12000, () => { req.destroy(); done(null); });
+        req.on('error', () => {
+          if (req && !req.destroyed) req.destroy();
+          done(null);
+        });
+      } catch (_) { done(null); }
+    }
+
+    fetchImg(imageUrl.trim(), maxRedirects);
   });
 }
 
@@ -979,23 +994,32 @@ function downloadPdfBuffer(pdfUrl, maxRedirects = 5) {
 // 📨 Send one professional product email (called once per matched catalog product)
 // ----------------------------------------------------------------------
 async function sendProductReplyEmail(transporter, toEmail, buyerName, prod, cidMap, attachmentsForProd, fallbackTransporter = null) {
-  // Build inline image rows for this product
-  const cids = cidMap[prod.id] || [];
-  const imageRowsHtml = cids.length > 0
-    ? cids.map(cid =>
-        `<tr><td align="center" style="padding:6px 0">
-          <img src="cid:${cid}" alt="${prod.name}"
+  // Build inline image rows for this product (CIDs + fallback URLs so every image renders)
+  const prodKey = prod.id || prod.name || 'prod';
+  const entry = cidMap[prodKey] || cidMap[prod.id] || [];
+  const imgSources = Array.isArray(entry)
+    ? entry.map(item => (typeof item === 'string' ? `cid:${item}` : item))
+    : [];
+
+  if (imgSources.length === 0) {
+    const extraList = Array.isArray(prod.extraImageUrls)
+      ? prod.extraImageUrls.filter(u => u && u.startsWith('http'))
+      : (typeof prod.extraImageUrls === 'string'
+        ? prod.extraImageUrls.split(/[,\n]+/).map(s => s.trim()).filter(u => u.startsWith('http'))
+        : []);
+    if (prod.imageUrl) imgSources.push(prod.imageUrl);
+    imgSources.push(...extraList);
+  }
+
+  const imageRowsHtml = imgSources.length > 0
+    ? imgSources.map(src =>
+      `<tr><td align="center" style="padding:6px 0">
+          <img src="${src}" alt="${prod.name}"
             style="width:100%;max-width:480px;height:auto;border-radius:6px;
                    border:1px solid #e2e8f0;display:block;margin:0 auto" />
         </td></tr>`
-      ).join('')
-    : (prod.imageUrl
-        ? `<tr><td align="center" style="padding:6px 0">
-            <img src="${prod.imageUrl}" alt="${prod.name}"
-              style="width:100%;max-width:480px;height:auto;border-radius:6px;
-                     border:1px solid #e2e8f0;display:block;margin:0 auto" />
-          </td></tr>`
-        : '');
+    ).join('')
+    : '';
 
   const htmlBody = `<!DOCTYPE html>
 <html lang="en">
@@ -1194,11 +1218,11 @@ async function sendProductReplyEmail(transporter, toEmail, buyerName, prod, cidM
     ``,
     `PRODUCT DETAILS`,
     `  Name  : ${prod.name}`,
-    prod.group       ? `  Group : ${prod.group}` : null,
+    prod.group ? `  Group : ${prod.group}` : null,
     `  Price : ${prod.price} ${prod.unit || 'per unit'}`,
-    prod.specs       ? `  Specs : ${prod.specs}` : null,
+    prod.specs ? `  Specs : ${prod.specs}` : null,
     prod.description ? `  Info  : ${prod.description}` : null,
-    prod.pdfUrl      ? `  PDF Brochure: Attached to this email (${prod.pdfUrl})` : null,
+    prod.pdfUrl ? `  PDF Brochure: Attached to this email (${prod.pdfUrl})` : null,
     ``,
     `Warm Regards,`,
     `Balaji Enterprises - 9022015965`,
@@ -1240,7 +1264,7 @@ async function sendProductReplyEmail(transporter, toEmail, buyerName, prod, cidM
 
       const resText = await res.text();
       let resJson = {};
-      try { resJson = JSON.parse(resText); } catch (_) {}
+      try { resJson = JSON.parse(resText); } catch (_) { }
 
       if (res.ok && resJson.success) {
         console.log(`${c.green}✅ Product email sent via Google Apps Script: "${prod.name}" → ${toEmail}${c.reset}`);
@@ -1348,7 +1372,7 @@ async function sendAutoReplyEmail(toEmail, lead, originalSubject) {
 
   const cleanTo = (String(toEmail).match(/[\w.+-]+@[\w-]+\.[\w.]+/)?.[0] || String(toEmail)).toLowerCase().trim();
 
-  const buyerName    = lead.buyer?.name || 'Valued Customer';
+  const buyerName = lead.buyer?.name || 'Valued Customer';
   const enquiredList = lead.enquiredProductsList || [];
 
   if (enquiredList.length === 0) {
@@ -1393,7 +1417,7 @@ async function sendAutoReplyEmail(toEmail, lead, originalSubject) {
         console.log(`${c.yellow}⏭️  Auto-reply already sent previously to ${cleanTo} for "${prod.name}". Skipping duplicate reply.${c.reset}`);
         return;
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   // Lock synchronously BEFORE sending so concurrent runs can never double-send
@@ -1408,34 +1432,45 @@ async function sendAutoReplyEmail(toEmail, lead, originalSubject) {
   let totalImages = 0;
 
   for (const { catalogProduct: prod, enquiredItem } of [matches[0]]) {
-    // Collect all image URLs for this product (primary + extraImageUrls)
+    // Collect all unique image URLs for this product (primary + extraImageUrls)
     const extraUrls = Array.isArray(prod.extraImageUrls)
-      ? prod.extraImageUrls.filter(u => u && u.startsWith('http'))
+      ? prod.extraImageUrls.map(u => String(u || '').trim()).filter(u => u.startsWith('http'))
       : (typeof prod.extraImageUrls === 'string'
-          ? prod.extraImageUrls.split(/[,\n]+/).map(s => s.trim()).filter(u => u.startsWith('http'))
-          : []);
-    const allUrls = [...(prod.imageUrl ? [prod.imageUrl] : []), ...extraUrls];
+        ? prod.extraImageUrls.split(/[,\n]+/).map(s => s.trim()).filter(u => u.startsWith('http'))
+        : []);
+    const rawUrls = [...(prod.imageUrl ? [String(prod.imageUrl).trim()] : []), ...extraUrls].filter(u => u.startsWith('http'));
+    const allUrls = [...new Set(rawUrls)];
 
+    const prodKey = prod.id || prod.name || 'prod';
+    const safeProdId = String(prodKey).replace(/[^a-zA-Z0-9]/g, '').slice(0, 16) || 'prod';
     const attachmentsForProd = [];
     const cidMapForProd = {};
-    const cids = [];
+    const imgSourcesForHtml = [];
+    let attachedImgCount = 0;
 
     for (let i = 0; i < allUrls.length; i++) {
       const imgData = await downloadImageBuffer(allUrls[i]);
-      if (!imgData) continue;
+      if (!imgData) {
+        console.log(`${c.yellow}⚠️ Could not download image ${i + 1}/${allUrls.length} (${allUrls[i]}), using direct URL fallback.${c.reset}`);
+        imgSourcesForHtml.push(allUrls[i]);
+        continue;
+      }
       const ext = imgData.contentType.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg';
-      const cid = `prod_${prod.id || Math.random().toString(36).slice(2)}_img${i}@crm`;
+      // Alphanumeric-only CID works reliably in both Nodemailer SMTP and Google Apps Script GmailApp
+      const cid = `prod_${safeProdId}_img${i}`;
       attachmentsForProd.push({
         filename: `${(prod.name || 'product').replace(/[^a-z0-9]/gi, '_')}_${i + 1}.${ext}`,
         content: imgData.buffer,
         contentType: imgData.contentType,
         cid
       });
-      cids.push(cid);
+      imgSourcesForHtml.push(`cid:${cid}`);
+      attachedImgCount++;
     }
-    if (cids.length > 0) {
-      cidMapForProd[prod.id] = cids;
-      console.log(`${c.green}🖼️  ${cids.length} image(s) ready for "${prod.name}"${c.reset}`);
+    if (imgSourcesForHtml.length > 0) {
+      cidMapForProd[prodKey] = imgSourcesForHtml;
+      if (prod.id) cidMapForProd[prod.id] = imgSourcesForHtml;
+      console.log(`${c.green}🖼️  ${imgSourcesForHtml.length} image(s) ready for "${prod.name}" (${attachedImgCount} embedded as CID)${c.reset}`);
     }
 
     // PDF Brochure / Catalogue Attachment
@@ -1472,7 +1507,7 @@ async function sendAutoReplyEmail(toEmail, lead, originalSubject) {
         productName: prod.name,
         matchedProductName: prod.name,
         enquiredItem,
-        imageCount: cids.length,
+        imageCount: imgSourcesForHtml.length,
         hasPdf: hasPdfAttached
       });
     } catch (err) {
@@ -1548,7 +1583,7 @@ async function _runPollInbox() {
     console.log(`[${getTs()}] 🟢 ${c.bold}${c.green}AUTHENTICATED & CONNECTED TO GMAIL!${c.reset}`);
     // Calculate 24 hours ago date for IMAP SINCE filter
     const last24Hours = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const sinceDateStr = `${last24Hours.getDate()}-${months[last24Hours.getMonth()]}-${last24Hours.getFullYear()}`;
 
     console.log(`[${getTs()}] 🔍 Scanning inbox for emails in the last 24 hours (since ${sinceDateStr}) from: ${c.bold}${c.cyan}${ALLOWED_SENDERS.join(', ')}${c.reset}...`);
@@ -1559,9 +1594,10 @@ async function _runPollInbox() {
     };
 
     let allMessages = [];
-    // Strictly fetch emails whose subject starts with / contains "Enquiry" in the last 24 hours
+    // Fetch emails whose subject starts with / contains "Enquiry" OR emails from 25128067@pvgcoet.ac.in (for localhost testing)
     const imapSearchQueries = [
-      { label: 'Subject: Enquiry', criteria: [['SINCE', sinceDateStr], ['HEADER', 'SUBJECT', 'Enquiry']] }
+      { label: 'Subject: Enquiry', criteria: [['SINCE', sinceDateStr], ['HEADER', 'SUBJECT', 'Enquiry']] },
+      { label: '25128067@pvgcoet.ac.in', criteria: [['SINCE', sinceDateStr], ['HEADER', 'FROM', '25128067@pvgcoet.ac.in']] }
     ];
 
     for (const q of imapSearchQueries) {
@@ -1592,7 +1628,7 @@ async function _runPollInbox() {
     if (fs.existsSync(PROCESSED_UIDS_FILE)) {
       try {
         processedUids = new Set(JSON.parse(fs.readFileSync(PROCESSED_UIDS_FILE, 'utf8') || '[]'));
-      } catch (_) {}
+      } catch (_) { }
     }
 
     if (messages.length === 0) {
@@ -1631,7 +1667,7 @@ async function _runPollInbox() {
             processedUids.add(uid);
             try {
               fs.writeFileSync(PROCESSED_UIDS_FILE, JSON.stringify([...processedUids], null, 2));
-            } catch (_) {}
+            } catch (_) { }
           }
 
           const allParts = item.parts.find(p => p.which === '');
@@ -1681,7 +1717,7 @@ async function _runPollInbox() {
                 }
               }
             }
-          } catch (_) {}
+          } catch (_) { }
         }
 
         // Fetch full body ONLY for the top 10 UIDs that don't have a cached body yet
@@ -1759,12 +1795,12 @@ async function _runPollInbox() {
     if (connection) {
       try {
         connection.end();
-      } catch (_) {}
+      } catch (_) { }
       try {
         if (connection.imap && typeof connection.imap.destroy === 'function') {
           connection.imap.destroy();
         }
-      } catch (_) {}
+      } catch (_) { }
     }
   }
 }
@@ -1785,11 +1821,11 @@ const apiServer = http.createServer((req, res) => {
 
   if (req.url === '/' || req.url === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ 
-      status: 'online', 
-      service: 'Balaji CRM Email Engine', 
+    res.end(JSON.stringify({
+      status: 'online',
+      service: 'Balaji CRM Email Engine',
       autoReplyEnabled: AUTO_REPLY_ENABLED,
-      timestamp: new Date().toISOString() 
+      timestamp: new Date().toISOString()
     }));
     return;
   }
@@ -1828,7 +1864,7 @@ const apiServer = http.createServer((req, res) => {
       try {
         leads = JSON.parse(fs.readFileSync(LEADS_FILE, 'utf8') || '[]');
         leads = leads.filter(l => !isLeadDeleted(l) && !(l.product?.name === 'General Industrial Product' && l.buyer?.name === 'IndiaMART Buyer'));
-      } catch (_) {}
+      } catch (_) { }
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ success: true, count: leads.length, leads }));
@@ -1842,7 +1878,7 @@ const apiServer = http.createServer((req, res) => {
       try {
         emails = JSON.parse(fs.readFileSync(RECENT_EMAILS_FILE, 'utf8') || '[]');
         if (!Array.isArray(emails)) emails = [];
-      } catch (_) {}
+      } catch (_) { }
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ success: true, count: emails.length, emails: emails.slice(0, 10) }));
@@ -1856,7 +1892,7 @@ const apiServer = http.createServer((req, res) => {
         try {
           leads = JSON.parse(fs.readFileSync(LEADS_FILE, 'utf8') || '[]');
           leads = leads.filter(l => !isLeadDeleted(l) && !(l.product?.name === 'General Industrial Product' && l.buyer?.name === 'IndiaMART Buyer'));
-        } catch (_) {}
+        } catch (_) { }
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: true, message: 'Inbox checked successfully', leads }));
@@ -1887,7 +1923,7 @@ const apiServer = http.createServer((req, res) => {
           processedUids.add(Number(payload.emailUid));
           try {
             fs.writeFileSync(PROCESSED_UIDS_FILE, JSON.stringify([...processedUids], null, 2));
-          } catch (_) {}
+          } catch (_) { }
         }
 
         leads = leads.filter(l => {
@@ -1904,7 +1940,7 @@ const apiServer = http.createServer((req, res) => {
             return false;
           }
           if (payload.phone && payload.productName &&
-              l.buyer?.phone === payload.phone && l.product?.name === payload.productName) {
+            l.buyer?.phone === payload.phone && l.product?.name === payload.productName) {
             if (l.emailUid) processedUids.add(Number(l.emailUid));
             if (l.query_id) recordDeletedLead(l.query_id);
             return false;
@@ -1915,7 +1951,7 @@ const apiServer = http.createServer((req, res) => {
         fs.writeFileSync(LEADS_FILE, JSON.stringify(leads, null, 2));
         try {
           fs.writeFileSync(PROCESSED_UIDS_FILE, JSON.stringify([...processedUids], null, 2));
-        } catch (_) {}
+        } catch (_) { }
 
         console.log(`🗑️ Deleted lead (${payload.query_id || payload.id || 'N/A'}) from local cache.`);
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1934,7 +1970,7 @@ const apiServer = http.createServer((req, res) => {
       if (fs.existsSync(LEADS_FILE)) {
         try {
           leads = JSON.parse(fs.readFileSync(LEADS_FILE, 'utf8') || '[]');
-        } catch (_) {}
+        } catch (_) { }
       }
       for (const l of leads) {
         if (l.query_id) recordDeletedLead(l.query_id);
@@ -1947,9 +1983,9 @@ const apiServer = http.createServer((req, res) => {
       fs.writeFileSync(LEADS_FILE, JSON.stringify([], null, 2));
       try {
         fs.writeFileSync(PROCESSED_UIDS_FILE, JSON.stringify([...processedUids], null, 2));
-      } catch (_) {}
+      } catch (_) { }
       console.log(`🧹 All product requests cleared and marked as processed.`);
-    } catch (_) {}
+    } catch (_) { }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ success: true, message: 'All leads cleared' }));
     return;
@@ -1959,7 +1995,7 @@ const apiServer = http.createServer((req, res) => {
   if (req.url === '/api/products' && req.method === 'GET') {
     let products = [];
     if (fs.existsSync(PRODUCTS_FILE)) {
-      try { products = JSON.parse(fs.readFileSync(PRODUCTS_FILE, 'utf8') || '[]'); } catch (_) {}
+      try { products = JSON.parse(fs.readFileSync(PRODUCTS_FILE, 'utf8') || '[]'); } catch (_) { }
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ success: true, count: products.length, products }));
@@ -1990,7 +2026,7 @@ const apiServer = http.createServer((req, res) => {
   if (req.url === '/api/sent-replies' && req.method === 'GET') {
     let replies = [];
     if (fs.existsSync(SENT_REPLIES_FILE)) {
-      try { replies = JSON.parse(fs.readFileSync(SENT_REPLIES_FILE, 'utf8') || '[]'); } catch (_) {}
+      try { replies = JSON.parse(fs.readFileSync(SENT_REPLIES_FILE, 'utf8') || '[]'); } catch (_) { }
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ success: true, count: replies.length, replies }));
@@ -2007,7 +2043,7 @@ const apiServer = http.createServer((req, res) => {
         const incoming = Array.isArray(payload.replies) ? payload.replies : [];
         let existing = [];
         if (fs.existsSync(SENT_REPLIES_FILE)) {
-          try { existing = JSON.parse(fs.readFileSync(SENT_REPLIES_FILE, 'utf8') || '[]'); } catch (_) {}
+          try { existing = JSON.parse(fs.readFileSync(SENT_REPLIES_FILE, 'utf8') || '[]'); } catch (_) { }
         }
         const mergedMap = new Map();
         for (const r of [...existing, ...incoming]) {
@@ -2128,8 +2164,8 @@ if (cloudKeepAliveUrl) {
       const client = pingUrl.startsWith('https') ? https : http;
       client.get(pingUrl, (res) => {
         res.resume();
-      }).on('error', () => {});
-    } catch (_) {}
+      }).on('error', () => { });
+    } catch (_) { }
   }, 10 * 60 * 1000);
 }
 
