@@ -887,33 +887,47 @@ async function matchEnquiredProductsToCatalog(enquiredList = [], fallbackProduct
 }
 
 // ----------------------------------------------------------------------
-// 📥 Download Image as Buffer — hardened against wsarecv/socket-closed errors
+// 📥 Download Image as Buffer — follows redirects & hardened against socket errors
 // ----------------------------------------------------------------------
-function downloadImageBuffer(imageUrl) {
+function downloadImageBuffer(imageUrl, maxRedirects = 4) {
   return new Promise((resolve) => {
     if (!imageUrl || !imageUrl.startsWith('http')) { resolve(null); return; }
-    const protocol = imageUrl.startsWith('https') ? https : http;
-    let settled = false;
-    const done = (val) => { if (!settled) { settled = true; resolve(val); } };
 
-    let req;
-    try {
-      req = protocol.get(imageUrl, { timeout: 5000 }, (res) => {
-        if (res.statusCode !== 200) { res.resume(); done(null); return; }
-        const chunks = [];
-        res.on('data', chunk => chunks.push(chunk));
-        res.on('end', () => {
-          const contentType = res.headers['content-type'] || 'image/jpeg';
-          done({ buffer: Buffer.concat(chunks), contentType });
+    function fetchImg(currUrl, hops) {
+      if (hops <= 0) { resolve(null); return; }
+      const protocol = currUrl.startsWith('https') ? https : http;
+      let settled = false;
+      const done = (val) => { if (!settled) { settled = true; resolve(val); } };
+
+      let req;
+      try {
+        req = protocol.get(currUrl, { timeout: 12000 }, (res) => {
+          if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+            res.resume();
+            try {
+              const nextUrl = new URL(res.headers.location, currUrl).toString();
+              fetchImg(nextUrl, hops - 1);
+            } catch (_) { done(null); }
+            return;
+          }
+          if (res.statusCode !== 200) { res.resume(); done(null); return; }
+          const chunks = [];
+          res.on('data', chunk => chunks.push(chunk));
+          res.on('end', () => {
+            const contentType = res.headers['content-type'] || 'image/jpeg';
+            done({ buffer: Buffer.concat(chunks), contentType });
+          });
+          res.on('error', () => done(null));
         });
-        res.on('error', () => done(null));
-      });
-      req.setTimeout(5000, () => { req.destroy(); done(null); });
-      req.on('error', () => {
-        if (req && !req.destroyed) req.destroy();
-        done(null);
-      });
-    } catch (_) { done(null); }
+        req.setTimeout(12000, () => { req.destroy(); done(null); });
+        req.on('error', () => {
+          if (req && !req.destroyed) req.destroy();
+          done(null);
+        });
+      } catch (_) { done(null); }
+    }
+
+    fetchImg(imageUrl.trim(), maxRedirects);
   });
 }
 
@@ -979,23 +993,31 @@ function downloadPdfBuffer(pdfUrl, maxRedirects = 5) {
 // 📨 Send one professional product email (called once per matched catalog product)
 // ----------------------------------------------------------------------
 async function sendProductReplyEmail(transporter, toEmail, buyerName, prod, cidMap, attachmentsForProd, fallbackTransporter = null) {
-  // Build inline image rows for this product
-  const cids = cidMap[prod.id] || [];
-  const imageRowsHtml = cids.length > 0
-    ? cids.map(cid =>
-        `<tr><td align="center" style="padding:6px 0">
-          <img src="cid:${cid}" alt="${prod.name}"
+  // Build inline image rows for this product (CIDs + fallback URLs so every image renders)
+  const prodKey = prod.id || prod.name || 'prod';
+  const entry = cidMap[prodKey] || cidMap[prod.id] || [];
+  // Each source already contains a cid: reference or a direct image URL.
+  const imgSources = Array.isArray(entry) ? entry : [];
+
+  if (imgSources.length === 0) {
+    const extraList = Array.isArray(prod.extraImageUrls)
+      ? prod.extraImageUrls.filter(u => u && u.startsWith('http'))
+      : (typeof prod.extraImageUrls === 'string'
+        ? prod.extraImageUrls.split(/[,\n]+/).map(s => s.trim()).filter(u => u.startsWith('http'))
+        : []);
+    if (prod.imageUrl) imgSources.push(prod.imageUrl);
+    imgSources.push(...extraList);
+  }
+
+  const imageRowsHtml = imgSources.length > 0
+    ? imgSources.map(src =>
+      `<tr><td align="center" style="padding:6px 0">
+          <img src="${src}" alt="${prod.name}"
             style="width:100%;max-width:480px;height:auto;border-radius:6px;
                    border:1px solid #e2e8f0;display:block;margin:0 auto" />
         </td></tr>`
-      ).join('')
-    : (prod.imageUrl
-        ? `<tr><td align="center" style="padding:6px 0">
-            <img src="${prod.imageUrl}" alt="${prod.name}"
-              style="width:100%;max-width:480px;height:auto;border-radius:6px;
-                     border:1px solid #e2e8f0;display:block;margin:0 auto" />
-          </td></tr>`
-        : '');
+    ).join('')
+    : '';
 
   const htmlBody = `<!DOCTYPE html>
 <html lang="en">
@@ -1408,34 +1430,45 @@ async function sendAutoReplyEmail(toEmail, lead, originalSubject) {
   let totalImages = 0;
 
   for (const { catalogProduct: prod, enquiredItem } of [matches[0]]) {
-    // Collect all image URLs for this product (primary + extraImageUrls)
+    // Collect all unique image URLs for this product (primary + extraImageUrls)
     const extraUrls = Array.isArray(prod.extraImageUrls)
-      ? prod.extraImageUrls.filter(u => u && u.startsWith('http'))
+      ? prod.extraImageUrls.map(u => String(u || '').trim()).filter(u => u.startsWith('http'))
       : (typeof prod.extraImageUrls === 'string'
-          ? prod.extraImageUrls.split(/[,\n]+/).map(s => s.trim()).filter(u => u.startsWith('http'))
-          : []);
-    const allUrls = [...(prod.imageUrl ? [prod.imageUrl] : []), ...extraUrls];
+        ? prod.extraImageUrls.split(/[,\n]+/).map(s => s.trim()).filter(u => u.startsWith('http'))
+        : []);
+    const rawUrls = [...(prod.imageUrl ? [String(prod.imageUrl).trim()] : []), ...extraUrls].filter(u => u.startsWith('http'));
+    const allUrls = [...new Set(rawUrls)];
 
+    const prodKey = prod.id || prod.name || 'prod';
+    const safeProdId = String(prodKey).replace(/[^a-zA-Z0-9]/g, '').slice(0, 16) || 'prod';
     const attachmentsForProd = [];
     const cidMapForProd = {};
-    const cids = [];
+    const imgSourcesForHtml = [];
+    let attachedImgCount = 0;
 
     for (let i = 0; i < allUrls.length; i++) {
       const imgData = await downloadImageBuffer(allUrls[i]);
-      if (!imgData) continue;
+      if (!imgData) {
+        console.log(`${c.yellow}⚠️ Could not download image ${i + 1}/${allUrls.length} (${allUrls[i]}), using direct URL fallback.${c.reset}`);
+        imgSourcesForHtml.push(allUrls[i]);
+        continue;
+      }
       const ext = imgData.contentType.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg';
-      const cid = `prod_${prod.id || Math.random().toString(36).slice(2)}_img${i}@crm`;
+      // Alphanumeric-only CID works reliably in both Nodemailer SMTP and Google Apps Script GmailApp
+      const cid = `prod_${safeProdId}_img${i}`;
       attachmentsForProd.push({
         filename: `${(prod.name || 'product').replace(/[^a-z0-9]/gi, '_')}_${i + 1}.${ext}`,
         content: imgData.buffer,
         contentType: imgData.contentType,
         cid
       });
-      cids.push(cid);
+      imgSourcesForHtml.push(`cid:${cid}`);
+      attachedImgCount++;
     }
-    if (cids.length > 0) {
-      cidMapForProd[prod.id] = cids;
-      console.log(`${c.green}🖼️  ${cids.length} image(s) ready for "${prod.name}"${c.reset}`);
+    if (imgSourcesForHtml.length > 0) {
+      cidMapForProd[prodKey] = imgSourcesForHtml;
+      if (prod.id) cidMapForProd[prod.id] = imgSourcesForHtml;
+      console.log(`${c.green}🖼️  ${imgSourcesForHtml.length} image(s) ready for "${prod.name}" (${attachedImgCount} embedded as CID)${c.reset}`);
     }
 
     // PDF Brochure / Catalogue Attachment
@@ -1472,7 +1505,7 @@ async function sendAutoReplyEmail(toEmail, lead, originalSubject) {
         productName: prod.name,
         matchedProductName: prod.name,
         enquiredItem,
-        imageCount: cids.length,
+        imageCount: imgSourcesForHtml.length,
         hasPdf: hasPdfAttached
       });
     } catch (err) {
