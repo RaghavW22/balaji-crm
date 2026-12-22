@@ -108,6 +108,39 @@ const clearDeletedLeadIds = () => {
   } catch (_) {}
 };
 
+function SentReplyProducts({ reply, inquiries }) {
+  // productName is the sent product used for deduplication, even when the buyer asked for another brand.
+  const sent = reply.matchedProductName?.trim() || reply.productName?.trim();
+  const original = !reply.enquiredItem?.trim() && reply.emailUid
+    ? inquiries.find(item => String(item.emailUid) === String(reply.emailUid))
+    : null;
+  const requested = reply.enquiredItem?.trim() ||
+    (original?.enquiredProductsList?.length === 1 ? original.enquiredProductsList[0] : null) ||
+    (!original?.enquiredProductsList?.length && original?.product?.name) ||
+    (reply.matchedProductName && reply.productName !== sent ? reply.productName : null);
+  const normalize = name => name.trim().replace(/\s+/g, ' ').toLowerCase();
+  const different = requested && sent && normalize(requested) !== normalize(sent);
+  const nameStyle = { fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-primary)', overflowWrap: 'anywhere' };
+
+  return (
+    <>
+      <div style={{ background: 'var(--input-bg)', borderRadius: '8px', padding: '0.5rem 0.75rem', border: '1px solid var(--glass-border)' }}>
+        <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginBottom: '2px' }}>PRODUCT ENQUIRED</div>
+        <div style={nameStyle}>{requested || 'Not recorded'}</div>
+      </div>
+      <div style={{ background: 'rgba(16,185,129,0.07)', borderRadius: '8px', padding: '0.5rem 0.75rem', border: '1px solid rgba(16,185,129,0.2)' }}>
+        <div style={{ fontSize: '0.68rem', color: 'var(--accent-emerald)', marginBottom: '2px' }}>CATALOG MATCH SENT</div>
+        <div style={nameStyle}>{sent || 'Not recorded'}</div>
+        {different && (
+          <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
+            The email included this catalog match under a different name.
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
 const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
   // Navigation State ('overview' | 'requests' | 'products' | 'settings')
   const [activeTab, setActiveTab] = useState('overview');
@@ -2083,16 +2116,7 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
 
                         {/* Reply Details */}
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.5rem', marginTop: '0.25rem' }}>
-                          <div style={{ background: 'var(--input-bg)', borderRadius: '8px', padding: '0.5rem 0.75rem', border: '1px solid var(--glass-border)' }}>
-                            <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginBottom: '2px' }}>PRODUCT ENQUIRED</div>
-                            <div style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-primary)' }}>{reply.productName || '—'}</div>
-                          </div>
-                          {reply.matchedProductName && (
-                            <div style={{ background: 'rgba(16,185,129,0.07)', borderRadius: '8px', padding: '0.5rem 0.75rem', border: '1px solid rgba(16,185,129,0.2)' }}>
-                              <div style={{ fontSize: '0.68rem', color: 'var(--accent-emerald)', marginBottom: '2px' }}>CATALOG MATCH SENT</div>
-                              <div style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-primary)' }}>{reply.matchedProductName}</div>
-                            </div>
-                          )}
+                          <SentReplyProducts reply={reply} inquiries={inquiries} />
                           <div style={{ background: 'var(--input-bg)', borderRadius: '8px', padding: '0.5rem 0.75rem', border: '1px solid var(--glass-border)' }}>
                             <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginBottom: '2px' }}>ORDER VALUE</div>
                             <div style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--accent-emerald)' }}>{reply.orderValue || '—'}</div>
