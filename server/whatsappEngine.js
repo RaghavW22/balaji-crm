@@ -189,11 +189,11 @@ export async function handleWhatsApp(req, res, getBackend = backend, request = g
     }
     if (!['test', 'save', 'start'].includes(action)) return reply(404, {});
     const next = settings(input, old);
-    await validate(next, request);
-    if (action === 'test') return reply(200, { valid: true });
+    const validated = await validate(next, request);
+    if (action === 'test') return reply(200, { valid: true, templateType: validated?.templateType || 'IMAGE' });
     if (action === 'start' && !process.env.WHATSAPP_VERIFY_TOKEN)
       throw new SetupError('Configure the Gupshup webhook verification token (WHATSAPP_VERIFY_TOKEN) on the server first.');
-    const saved = { ...next, revision: randomUUID(), enabled: action === 'start' };
+    const saved = { ...next, templateType: validated?.templateType || 'IMAGE', revision: randomUUID(), enabled: action === 'start' };
     await db.runTransaction(async tx => {
       if ((await tx.get(config)).data()?.revision !== input.revision)
         throw new SetupError('Settings changed. Reopen settings to refresh.');

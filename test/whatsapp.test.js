@@ -219,3 +219,22 @@ test('admin-only configuration, redacted responses, test without saving, start, 
   assert.equal((await api(state, 'stop', {})).data.enabled, false);
   assert.equal((await api(state, 'clear', {})).data.configured, false);
 });
+
+test('carousel template sends all product images in one swipeable message and pads single-image products', async () => {
+  const carouselCfg = { ...saved, templateType: 'CAROUSEL' };
+  const multiProd = {
+    ...product,
+    extraImageUrls: ['https://example.org/photo2.jpg', 'https://example.org/photo.jpg', 'https://example.org/photo3.jpg']
+  };
+  const res = prepare(carouselCfg, multiProd, '919876543210', 'IMQ_UID_99');
+  const msg = JSON.parse(res.payload.message);
+  assert.equal(msg.type, 'carousel');
+  assert.equal(msg.cardHeaderType, 'IMAGE');
+  assert.deepEqual(msg.cards, [
+    { link: 'https://example.org/photo.jpg' },
+    { link: 'https://example.org/photo2.jpg' },
+    { link: 'https://example.org/photo3.jpg' }
+  ]);
+  const singleRes = prepare(carouselCfg, product, '919876543210', 'IMQ_UID_100');
+  assert.equal(JSON.parse(singleRes.payload.message).cards.length, 2);
+});

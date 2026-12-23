@@ -66,17 +66,27 @@ export async function validate(config, request = gupshup) {
     (!t.status || t.status === 'APPROVED')
   );
   if (!match) throw new SetupError('No approved Gupshup template found for this ID/name and language.');
-  if (match.templateType && match.templateType.toUpperCase() !== 'IMAGE')
-    throw new SetupError('Gupshup template must have an IMAGE header type.');
+  const tplType = (match.templateType || 'IMAGE').toUpperCase();
+  if (!['IMAGE', 'CAROUSEL'].includes(tplType))
+    throw new SetupError('Gupshup template must be an IMAGE or CAROUSEL template.');
   if (typeof match.data === 'string' && match.data.match(/\{\{.*?\}\}/g)?.join() !== '{{1}},{{2}},{{3}}')
-    throw new SetupError('Use an image header and exactly three body variables in order for product, price and specifications.');
+    throw new SetupError('Use an IMAGE or CAROUSEL template with three body variables in order for product, price and specifications.');
+  return { templateType: tplType };
+}
+
+function collectHttpsPhotos(product) {
+  const extra = Array.isArray(product.extraImageUrls)
+    ? product.extraImageUrls
+    : (typeof product.extraImageUrls === 'string' ? product.extraImageUrls.split(/[,\n]+/) : []);
+  const raw = [product.imageUrl, ...extra].map(u => String(u || '').trim()).filter(Boolean);
+  const valid = [...new Set(raw)].filter(u => URL.canParse(u) && new URL(u).protocol === 'https:');
+  return valid.slice(0, 10);
 }
 
 export function prepare(config, product, to, key) {
   if (!product) throw new SetupError('No catalog match.');
-  const photo = product.imageUrl || (Array.isArray(product.extraImageUrls)
-    ? product.extraImageUrls[0] : product.extraImageUrls?.split(/[,\n]/)[0]);
-  if (!photo || !URL.canParse(photo) || new URL(photo).protocol !== 'https:')
+  const photos = collectHttpsPhotos(product);
+  if (photos.length === 0)
     throw new SetupError('A public HTTPS product image is required.');
   if (!product.name || !product.price) throw new SetupError('Product name or price missing.');
   const fullSpecs = [
@@ -88,13 +98,27 @@ export function prepare(config, product, to, key) {
     fullSpecs].map(v => String(v).replace(/\s+/g, ' ').trim());
   if (name.length + price.length + specs.length > 900)
     throw new SetupError('Product details are too long for the template.');
-  const info = { templateName: config.template, matchedProduct: name, priceSent: price, specsSent: specs, photoSent: photo };
+  const isCarousel = (config.templateType || '').toUpperCase() === 'CAROUSEL';
+  const cards = isCarousel ? (photos.length >= 2 ? photos : [photos[0], photos[0]]) : [photos[0]];
+  const info = {
+    templateName: config.template,
+    matchedProduct: name,
+    priceSent: price,
+    specsSent: specs,
+    photoSent: photos[0],
+    photosCount: cards.length
+  };
   const payload = {
+    channel: 'whatsapp',
     source: config.source,
     destination: to,
     'src.name': config.appName || config.appId,
     template: JSON.stringify({ id: config.template, params: [name, price, specs] }),
-    message: JSON.stringify({ type: 'image', image: { link: photo } })
+    message: JSON.stringify(
+      isCarousel
+        ? { type: 'carousel', cardHeaderType: 'IMAGE', cards: cards.map(link => ({ link })) }
+        : { type: 'image', image: { link: photos[0] } }
+    )
   };
   return { info, payload, key };
 }
