@@ -79,8 +79,13 @@ export function prepare(config, product, to, key) {
   if (!photo || !URL.canParse(photo) || new URL(photo).protocol !== 'https:')
     throw new SetupError('A public HTTPS product image is required.');
   if (!product.name || !product.price) throw new SetupError('Product name or price missing.');
+  const fullSpecs = [
+    product.specs || 'Available on request',
+    product.description || '',
+    product.pdfUrl ? 'Brochure: ' + product.pdfUrl : ''
+  ].filter(Boolean).join(' | ');
   const [name, price, specs] = [product.name, [product.price, product.unit].filter(Boolean).join(' '),
-    product.specs || 'Available on request'].map(v => String(v).replace(/\s+/g, ' ').trim());
+    fullSpecs].map(v => String(v).replace(/\s+/g, ' ').trim());
   if (name.length + price.length + specs.length > 900)
     throw new SetupError('Product details are too long for the template.');
   const info = { templateName: config.template, matchedProduct: name, priceSent: price, specsSent: specs, photoSent: photo };
