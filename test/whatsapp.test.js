@@ -237,4 +237,14 @@ test('carousel template sends all product images in one swipeable message and pa
   ]);
   const singleRes = prepare(carouselCfg, product, '919876543210', 'IMQ_UID_100');
   assert.equal(JSON.parse(singleRes.payload.message).cards.length, 2);
+
+  // Dual-template mode: 1 image uses standard IMAGE template, 2+ images uses carouselTemplate
+  const dualCfg = { ...saved, templateType: 'IMAGE', carouselTemplate: 'buyer_inquiry_carousel' };
+  const dualSingle = prepare(dualCfg, product, '919876543210', 'IMQ_UID_101');
+  assert.equal(JSON.parse(dualSingle.payload.template).id, 'buyer_inquiry_reply');
+  assert.equal(JSON.parse(dualSingle.payload.message).type, 'image');
+  const dualMulti = prepare(dualCfg, multiProd, '919876543210', 'IMQ_UID_102');
+  assert.equal(JSON.parse(dualMulti.payload.template).id, 'buyer_inquiry_carousel');
+  assert.equal(JSON.parse(dualMulti.payload.message).type, 'carousel');
+  assert.equal(JSON.parse(dualMulti.payload.message).cards.length, 3);
 });

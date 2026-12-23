@@ -126,9 +126,9 @@ async function body(req, max) {
 }
 
 function publicSettings(data = {}) {
-  const { appId, appName, source, template, language, revision } = data;
+  const { appId, appName, source, template, carouselTemplate, language, revision } = data;
   return {
-    appId, appName, source, template, language, revision,
+    appId, appName, source, template, carouselTemplate, language, revision,
     configured: !!data.apiKey, enabled: !!data.enabled
   };
 }

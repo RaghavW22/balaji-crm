@@ -61,7 +61,9 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
       const result = await whatsappApi(user, action, ['stop', 'clear'].includes(action) ? {} : {
         apiKey: wa.apiKey?.trim(), appId: wa.appId?.trim(), appName: wa.appName?.trim(),
         source: wa.source?.trim(),
-        template: (wa.template ?? 'buyer_inquiry_reply').trim(), language: (wa.language ?? 'en_US').trim(),
+        template: (wa.template ?? 'buyer_inquiry_reply').trim(),
+        carouselTemplate: (wa.carouselTemplate ?? '').trim(),
+        language: (wa.language ?? 'en_US').trim(),
         revision: wa.revision
       });
       if (action === 'test') {
@@ -542,10 +544,29 @@ const ApiSettingsModal = ({ isOpen, onClose, user, onDataCleared }) => {
               </div>
             </div>
 
-            {/* Field 6: Registered Gupshup Source WhatsApp Phone Number */}
+            {/* Field 6: Optional Multi-Image Carousel Template */}
+            <div className="form-group">
+              <label className="form-label" htmlFor="whatsapp-carousel-template">
+                6. Carousel Template ID / Name (Optional — auto-used when product has 2+ images)
+              </label>
+              <div className="input-container">
+                <Image size={16} className="input-icon" />
+                <input
+                  id="whatsapp-carousel-template"
+                  type="text"
+                  className="form-input"
+                  placeholder="e.g. buyer_inquiry_carousel (leave blank for single image)"
+                  value={wa.carouselTemplate ?? ''}
+                  disabled={waBusy}
+                  onChange={e => changeWa('carouselTemplate', e.target.value)}
+                />
+              </div>
+            </div>
+
+            {/* Field 7: Registered Gupshup Source WhatsApp Phone Number */}
             <div className="form-group">
               <label className="form-label" htmlFor="whatsapp-source-num">
-                6. Source WhatsApp Phone Number *
+                7. Source WhatsApp Phone Number *
               </label>
               <div className="input-container">
                 <Smartphone size={16} className="input-icon" />

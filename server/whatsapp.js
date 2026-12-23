@@ -11,19 +11,22 @@ export function phoneNumber(input) {
 
 export function settings(input, saved = {}) {
   const apiKey = (input.apiKey ?? input.token)?.trim() || saved.apiKey;
-  const { appId = '', appName = '', template = '', language = 'en_US' } = input;
+  const { appId = '', appName = '', template = '', carouselTemplate = '', language = 'en_US' } = input;
   const source = phoneNumber(input.source);
-  if (![apiKey, appId, appName, template, language].every(v => typeof v === 'string') ||
+  if (![apiKey, appId, appName, template, carouselTemplate, language].every(v => typeof v === 'string') ||
       !apiKey || !/^\S+$/.test(apiKey) || !/^[a-zA-Z0-9_-]+$/.test(appId.trim()) || !source)
     throw new SetupError('Enter a Gupshup API Key, App ID and valid Source WhatsApp number.');
   if (!/^[a-zA-Z0-9_-]+$/.test(template.trim()) || !/^[a-z]{2,3}(_[A-Z]{2})?$/.test(language.trim()))
     throw new SetupError('Enter the approved Gupshup Template ID/name and language code.');
+  if (carouselTemplate.trim() && !/^[a-zA-Z0-9_-]+$/.test(carouselTemplate.trim()))
+    throw new SetupError('Carousel Template ID/name contains invalid characters.');
   return {
     apiKey,
     appId: appId.trim(),
     appName: appName.trim(),
     source,
     template: template.trim(),
+    carouselTemplate: carouselTemplate.trim(),
     language: language.trim()
   };
 }
@@ -57,20 +60,30 @@ export async function gupshup(config, path, payload) {
 }
 
 export async function validate(config, request = gupshup) {
-  const { appId, template, language } = config;
+  const { appId, template, carouselTemplate, language } = config;
   const res = await request(config, 'app/' + encodeURIComponent(appId) + '/template?templateStatus=APPROVED');
   const list = res.templates || res.data || [];
-  const match = list.find(t =>
-    (t.id === template || t.elementName === template) &&
+  const findApproved = idOrName => list.find(t =>
+    (t.id === idOrName || t.elementName === idOrName) &&
     (!t.languageCode || t.languageCode === language) &&
     (!t.status || t.status === 'APPROVED')
   );
+  const match = findApproved(template);
   if (!match) throw new SetupError('No approved Gupshup template found for this ID/name and language.');
   const tplType = (match.templateType || 'IMAGE').toUpperCase();
   if (!['IMAGE', 'CAROUSEL'].includes(tplType))
     throw new SetupError('Gupshup template must be an IMAGE or CAROUSEL template.');
   if (typeof match.data === 'string' && match.data.match(/\{\{.*?\}\}/g)?.join() !== '{{1}},{{2}},{{3}}')
     throw new SetupError('Use an IMAGE or CAROUSEL template with three body variables in order for product, price and specifications.');
+
+  if (carouselTemplate) {
+    const cMatch = findApproved(carouselTemplate);
+    if (!cMatch) throw new SetupError('No approved Gupshup Carousel template found for "' + carouselTemplate + '" and language.');
+    if ((cMatch.templateType || '').toUpperCase() !== 'CAROUSEL')
+      throw new SetupError('The Carousel template "' + carouselTemplate + '" must have CAROUSEL type in Gupshup.');
+    if (typeof cMatch.data === 'string' && cMatch.data.match(/\{\{.*?\}\}/g)?.join() !== '{{1}},{{2}},{{3}}')
+      throw new SetupError('Carousel template must use three body variables in order for product, price and specifications.');
+  }
   return { templateType: tplType };
 }
 
@@ -98,10 +111,12 @@ export function prepare(config, product, to, key) {
     fullSpecs].map(v => String(v).replace(/\s+/g, ' ').trim());
   if (name.length + price.length + specs.length > 900)
     throw new SetupError('Product details are too long for the template.');
-  const isCarousel = (config.templateType || '').toUpperCase() === 'CAROUSEL';
+  const useDedicatedCarousel = photos.length >= 2 && !!config.carouselTemplate;
+  const isCarousel = useDedicatedCarousel || (config.templateType || '').toUpperCase() === 'CAROUSEL';
+  const chosenTemplate = useDedicatedCarousel ? config.carouselTemplate : config.template;
   const cards = isCarousel ? (photos.length >= 2 ? photos : [photos[0], photos[0]]) : [photos[0]];
   const info = {
-    templateName: config.template,
+    templateName: chosenTemplate,
     matchedProduct: name,
     priceSent: price,
     specsSent: specs,
@@ -113,7 +128,7 @@ export function prepare(config, product, to, key) {
     source: config.source,
     destination: to,
     'src.name': config.appName || config.appId,
-    template: JSON.stringify({ id: config.template, params: [name, price, specs] }),
+    template: JSON.stringify({ id: chosenTemplate, params: [name, price, specs] }),
     message: JSON.stringify(
       isCarousel
         ? { type: 'carousel', cardHeaderType: 'IMAGE', cards: cards.map(link => ({ link })) }
