@@ -176,6 +176,8 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
 
   // Ingested Product Inquiries State
   const [rawInquiries, setInquiries] = useState([]);
+  // Sent auto-reply emails log
+  const [sentReplies, setSentReplies] = useState([]);
   const [waState, setWaState] = useState({});
   useEffect(() => {
     if (!user || isSettingsOpen) return;
@@ -203,14 +205,41 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
   };
   const inquiries = rawInquiries.map(withWhatsApp);
   const activeInquiryModal = selectedInquiry && withWhatsApp(selectedInquiry);
+
+  // Sent Auto-Replies combines the email log with WhatsApp dispatch records.
+  // A channel can succeed independently, so each row reports both statuses.
+  const sentReplyRows = (() => {
+    const rows = sentReplies.map(reply => {
+      const wa = reply.emailUid
+        ? (waState.statuses?.[reply.emailUid] || waState.statuses?.[`IMQ_UID_${reply.emailUid}`])
+        : (reply.query_id ? waState.statuses?.[reply.query_id] : null);
+      return { ...reply, emailSent: true, whatsappDispatch: wa || null };
+    });
+    const known = new Set(rows.map(r => String(r.emailUid || r.query_id || '')));
+    Object.entries(waState.statuses || {}).forEach(([queryId, wa]) => {
+      if (!wa?.sent || known.has(String(queryId))) return;
+      const inquiry = inquiries.find(item => String(item.query_id || item.emailUid || '') === String(queryId));
+      rows.push({
+        sentAt: wa.createdAt ? new Date(wa.createdAt).toISOString() : new Date().toISOString(),
+        emailUid: inquiry?.emailUid || null,
+        query_id: queryId,
+        to: inquiry?.buyer?.email || inquiry?.buyer?.phone || 'WhatsApp buyer',
+        buyerName: inquiry?.buyer?.name || 'Buyer',
+        enquiredItem: inquiry?.enquiredProductsList?.[0] || inquiry?.product?.name || '',
+        productName: wa.matchedProduct || '',
+        matchedProductName: wa.matchedProduct || '',
+        imageCount: 0,
+        emailSent: false,
+        whatsappDispatch: wa
+      });
+    });
+    return rows.sort((a, b) => new Date(b.sentAt || 0) - new Date(a.sentAt || 0));
+  })();
   const [isLoading, setIsLoading] = useState(true);
 
   // Seller Products State
   const [products, setProducts] = useState([]);
   const [isProductsLoading, setIsProductsLoading] = useState(true);
-
-  // Sent auto-reply emails log
-  const [sentReplies, setSentReplies] = useState([]);
 
   // Add/Edit Product Form State
   const [isAddProductModalOpen, setIsAddProductModalOpen] = useState(false);
@@ -2020,14 +2049,14 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                   <div className="panel-title">
                     <Send size={24} style={{ color: 'var(--accent-cyan)' }} />
                     <div>
-                      <div style={{ fontSize: '1.2rem', fontWeight: '800' }}>Sent Auto-Replies ({sentReplies.length})</div>
+                      <div style={{ fontSize: '1.2rem', fontWeight: '800' }}>Sent Auto-Replies ({sentReplyRows.length})</div>
                       <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: '400' }}>
                         Log of all auto-reply emails dispatched by the CRM engine
                       </div>
                     </div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-                    {sentReplies.length > 0 && (
+                    {sentReplyRows.length > 0 && (
                       <button
                         className="btn-secondary"
                         style={{
@@ -2058,7 +2087,7 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                   </div>
                 </div>
 
-                {sentReplies.length === 0 ? (
+                {sentReplyRows.length === 0 ? (
                   <div style={{ textAlign: 'center', padding: '3.5rem 1rem', background: 'var(--glass-bg)', borderRadius: 'var(--radius-md)', border: '1px dashed var(--glass-border)', marginTop: '1.25rem' }}>
                     <Send size={42} style={{ color: 'var(--text-muted)', marginBottom: '0.85rem' }} />
                     <h3 style={{ fontSize: '1.1rem', fontWeight: '700', color: 'var(--text-primary)', marginBottom: '0.4rem' }}>No Replies Sent Yet</h3>
@@ -2068,7 +2097,7 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginTop: '1.25rem' }}>
-                    {sentReplies.map((reply, idx) => (
+                    {sentReplyRows.map((reply, idx) => (
                       <div key={idx} style={{
                         background: 'var(--glass-bg)',
                         border: '1px solid var(--glass-border)',
@@ -2083,6 +2112,14 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
                             <span className="score-badge score-high" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.72rem' }}>
                               <CheckCircle2 size={12} /> Sent
+                            </span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.72rem', color: 'var(--accent-emerald)' }}>
+                              {reply.emailSent ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
+                              Email reply {reply.emailSent ? 'sent' : 'not sent'}
+                            </span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.72rem', color: reply.whatsappDispatch?.sent ? 'var(--accent-emerald)' : 'var(--text-muted)' }}>
+                              {reply.whatsappDispatch?.sent ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
+                              WhatsApp reply {reply.whatsappDispatch?.sent ? 'sent' : 'not sent'}
                             </span>
                             <span style={{ fontWeight: '700', color: 'var(--accent-cyan)', fontSize: '0.9rem' }}>
                               {reply.buyerName || 'Buyer'}
