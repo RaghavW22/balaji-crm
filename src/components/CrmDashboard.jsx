@@ -1476,12 +1476,12 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                             {isSent ? (
                               <div style={{ background: 'rgba(16, 185, 129, 0.08)', padding: '0.45rem 0.75rem', borderRadius: '6px', fontSize: '0.75rem', color: 'var(--accent-emerald)', border: '1px solid rgba(16, 185, 129, 0.2)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                                 <CheckCircle2 size={14} />
-                                <span><strong>WhatsApp</strong> {inquiry.whatsappStatus.status}</span>
+                                <span><strong>WhatsApp</strong> {inquiry.whatsappStatus?.status || 'Not sent'}</span>
                               </div>
                             ) : (
                               <div style={{ background: 'rgba(244, 63, 94, 0.08)', padding: '0.45rem 0.75rem', borderRadius: '6px', fontSize: '0.75rem', color: 'var(--accent-rose)', border: '1px solid rgba(244, 63, 94, 0.2)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                                 <XCircle size={14} />
-                                <span><strong>WhatsApp</strong> {inquiry.whatsappStatus.status}</span>
+                                <span><strong>WhatsApp</strong> {inquiry.whatsappStatus?.status || 'Not sent'}</span>
                               </div>
                             )}
                           </div>
@@ -1739,16 +1739,16 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
 
                             <div>
                               <div style={{ fontSize: '0.88rem', fontWeight: '800', color: isWhatsAppSent ? 'var(--accent-emerald)' : 'var(--accent-rose)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                WhatsApp Reply Status: {inquiry.whatsappStatus.status.toUpperCase()}
+                                WhatsApp Reply Status: {(inquiry.whatsappStatus?.status || 'not sent').toUpperCase()}
                               </div>
                               <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                                {inquiry.whatsappStatus.reason || inquiry.whatsappStatus.matchedProduct}
+                                {inquiry.whatsappStatus?.reason || inquiry.whatsappStatus?.matchedProduct || 'No WhatsApp reply sent yet.'}
                               </div>
                             </div>
                           </div>
 
                           {/* Right: Helpful Action for Unmatched Product */}
-                          {inquiry.whatsappStatus.reason === 'No catalog match.' && (
+                          {inquiry.whatsappStatus?.reason === 'No catalog match.' && (
                             <button
                               onClick={() => setIsAddProductModalOpen(true)}
                               className="btn-secondary"
