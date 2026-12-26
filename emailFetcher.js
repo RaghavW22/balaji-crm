@@ -1691,6 +1691,29 @@ const apiServer = http.createServer((req, res) => {
     return;
   }
 
+  // Re-check one already-imported request against the current catalog.
+  if (req.url === '/api/recheck-lead' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => { body += chunk.toString(); });
+    req.on('end', async () => {
+      try {
+        const { uid } = JSON.parse(body || '{}');
+        const leads = fs.existsSync(LEADS_FILE) ? JSON.parse(fs.readFileSync(LEADS_FILE, 'utf8') || '[]') : [];
+        const lead = leads.find(item => String(item.uid || item.emailUid || '') === String(uid));
+        if (!lead) throw new Error('Product request not found');
+        const to = lead.buyer?.email || lead.email || '';
+        if (!to) throw new Error('Buyer email is missing');
+        await sendAutoReplyEmail(to, lead, lead.subject || `Enquiry for ${lead.product?.name || 'requested product'}`);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, message: 'Catalog rechecked and reply attempted' }));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: err.message }));
+      }
+    });
+    return;
+  }
+
   // ── POST /api/delete-lead — delete a single lead from cache ──
   if (req.url === '/api/delete-lead' && req.method === 'POST') {
     let body = '';

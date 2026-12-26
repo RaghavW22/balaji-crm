@@ -31,6 +31,7 @@ import {
   Sliders,
   Image,
   XCircle,
+  RefreshCw,
   AlertTriangle,
   Play,
   Pause,
@@ -923,6 +924,19 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
     }
   };
 
+  const handleRecheckCatalog = async (inquiry) => {
+    const uid = inquiry?.emailUid || inquiry?.uid || inquiry?.query_id;
+    if (!uid) return alert('This request has no email UID to recheck.');
+    try {
+      const response = await fetch(`${getBackendApiUrl()}/api/recheck-lead`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uid })
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) throw new Error(result.error || 'Catalog recheck failed');
+      alert('Catalog rechecked. The reply was sent if a valid match was found.');
+    } catch (err) { alert(err.message); }
+  };
+
   // Clear All Inquiries Handler (cleans all cached & database requests)
   const handleClearAllInquiries = async () => {
     if (window.confirm("Are you sure you want to clear all product requests?")) {
@@ -1695,6 +1709,15 @@ const CrmDashboard = ({ user, theme, toggleTheme, onLogout }) => {
                             >
                               <Trash2 size={16} />
                               <span>Delete</span>
+                            </button>
+                            <button
+                              onClick={() => handleRecheckCatalog(inquiry)}
+                              className="btn-secondary"
+                              style={{ fontSize: '0.85rem', padding: '0.65rem 1rem', width: 'auto' }}
+                              title="Recheck this request against the current catalog"
+                            >
+                              <RefreshCw size={16} />
+                              <span>Check catalog again</span>
                             </button>
                           </div>
                         </div>
